@@ -106,3 +106,44 @@ test('photo-bearing store saves reuse the upload and command after a lost or tru
     else globalThis.window = originalWindow;
   }
 });
+
+async function uploadFixture(){
+  const tenantId='media-race-'+crypto.randomUUID(),sessionToken=crypto.randomUUID().replaceAll('-','').repeat(2);
+  await seedTenant(env.DB,{tenantId,state:{version:2,products:[],stores:[],orders:[],documents:[],settings:{companyName:'图片并发测试'}}});
+  const owner=await ensureMaster(env.DB,env,tenantId);
+  await env.DB.prepare('INSERT INTO account_sessions(hash,account_id,expires,version) VALUES(?,?,?,0)').bind(createHash('sha256').update(sessionToken).digest('hex'),owner.account.id,Math.floor(Date.now()/1000)+600).run();
+  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6BkAAAAASUVORK5CYII=','base64');
+  const upload=(DB,overrides={})=>worker.fetch(new Request(origin+'/api/images',{method:'POST',headers:{Origin:origin,'Content-Type':'image/png',Cookie:'__Host-kuraflow_account='+sessionToken},body:png}),{...env,DB,...overrides},{});
+  return {tenantId,owner,upload,png};
+}
+test('concurrent uploads cannot exceed the tenant daily cap after both preflight counts see room',async()=>{
+  const f=await uploadFixture(),stamp=new Date().toISOString(),db=env.DB;
+  const rows=Array.from({length:99},()=>crypto.randomUUID());
+  await db.batch(rows.map(id=>db.prepare('INSERT INTO media_files(id,tenant_id,object_key,mime,bytes,created_at) VALUES(?,?,?,?,?,?)').bind(id,f.tenantId,f.tenantId+'/'+id,'image/png',16,stamp)));
+  await db.prepare('INSERT INTO media_usage(tenant_id,bytes) VALUES(?,?)').bind(f.tenantId,99*16).run();
+  let waiting=0,release;const barrier=new Promise(resolve=>release=resolve);
+  const proxy=new Proxy(db,{get(target,key){
+    if(key==='prepare')return sql=>{const wrap=stmt=>new Proxy(stmt,{get(statement,name){if(name==='bind')return(...values)=>wrap(statement.bind(...values));if(name==='first'&&sql.startsWith('SELECT COUNT(*) AS n FROM media_files'))return async(...args)=>{const result=await statement.first(...args);if(waiting<2){waiting++;if(waiting===2)release();await barrier;}return result;};const value=statement[name];return typeof value==='function'?value.bind(statement):value;}});return wrap(target.prepare(sql));};
+    const value=target[key];return typeof value==='function'?value.bind(target):value;
+  }});
+  const results=await Promise.all([f.upload(proxy),f.upload(proxy)]);
+  assert.deepEqual(results.map(result=>result.status).sort(),[201,429]);
+  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM media_files WHERE tenant_id=?').bind(f.tenantId).first()).n,100);
+  assert.equal((await db.prepare('SELECT bytes FROM media_usage WHERE tenant_id=?').bind(f.tenantId).first()).bytes,99*16+f.png.length);
+});
+test('upload metadata and quota are not committed after the uploading session is revoked',async()=>{
+  const f=await uploadFixture(),db=env.DB;let revoked=false;
+  const proxy=new Proxy(db,{get(target,key){if(key==='batch')return async statements=>{if(!revoked){revoked=true;await db.prepare('DELETE FROM account_sessions WHERE account_id=?').bind(f.owner.account.id).run();}return target.batch(statements);};const value=target[key];return typeof value==='function'?value.bind(target):value;}});
+  const result=await f.upload(proxy);assert.equal(result.status,401);
+  assert.equal((await db.prepare('SELECT COUNT(*) AS n FROM media_files WHERE tenant_id=?').bind(f.tenantId).first()).n,0);
+  assert.equal(await db.prepare('SELECT bytes FROM media_usage WHERE tenant_id=?').bind(f.tenantId).first(),null);
+});
+test('full image storage returns a recoverable error and failed object writes release reservations',async()=>{
+  const full=await uploadFixture();await env.DB.prepare('INSERT INTO media_usage(tenant_id,bytes) VALUES(?,104857600)').bind(full.tenantId).run();
+  const denied=await full.upload(env.DB);assert.equal(denied.status,409);assert.match((await denied.json()).error,/存储空间/);
+  assert.equal((await env.DB.prepare('SELECT COUNT(*) AS n FROM media_files WHERE tenant_id=?').bind(full.tenantId).first()).n,0);
+  assert.equal((await env.DB.prepare('SELECT bytes FROM media_usage WHERE tenant_id=?').bind(full.tenantId).first()).bytes,104857600);
+  const failed=await uploadFixture();const response=await failed.upload(env.DB,{MEDIA:{put:async()=>{throw Error('test object write failure');}}});assert.equal(response.status,500);
+  assert.equal((await env.DB.prepare('SELECT COUNT(*) AS n FROM media_files WHERE tenant_id=?').bind(failed.tenantId).first()).n,0);
+  assert.equal((await env.DB.prepare('SELECT bytes FROM media_usage WHERE tenant_id=?').bind(failed.tenantId).first()).bytes,0);
+});

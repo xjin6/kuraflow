@@ -25,6 +25,7 @@
 .portal-feature-matrix-heading strong { text-align:center; font-weight:500; }
 .portal-feature-matrix-row { min-height:46px; font-size:13px; }
 .portal-feature-matrix-row .accounts-feature-switch { justify-content:center; }
+.portal-feature-unavailable { text-align:center;color:var(--ui-muted); }
 .account-id-cell .icon svg { width:14px; height:14px; }
 .accounts-search { display:flex; align-items:center; gap:8px; width:280px; }
 .accounts-search .input { min-width:0; width:100%; }

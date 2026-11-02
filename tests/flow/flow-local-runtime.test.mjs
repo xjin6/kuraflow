@@ -13,6 +13,7 @@ import {getFlowPolicy} from '../../backend/flow-control.js';
 
 const ORIGIN='http://localhost:8787';
 const codeKey='a'.repeat(64);
+const testPlatformToken='c'.repeat(64);
 const tokenA='gho_fake-local-runtime-tenant-a-token';
 const tokenB='gho_fake-local-runtime-tenant-b-token';
 const owner={role:'admin',accountRole:'owner',tenantId:'tenant-a',userId:'owner-a'};
@@ -31,7 +32,10 @@ class D1 {
     this.sqlite.exec(readFileSync(new URL('0008_tenant_features.sql',migrationDir),'utf8'));
     this.sqlite.exec(readFileSync(new URL('0014_multilingual.sql',migrationDir),'utf8'));
     this.sqlite.exec(readFileSync(new URL('0015_portal_features.sql',migrationDir),'utf8'));
-    this.addAccount('owner-a','tenant-a');this.addAccount('owner-b','tenant-b');
+    this.sqlite.exec(readFileSync(new URL('0017_dispatch_feature.sql',migrationDir),'utf8'));
+    this.sqlite.exec(readFileSync(new URL('0011_staff_archives.sql',migrationDir),'utf8'));
+    this.addAccount('owner-a','tenant-a');this.addAccount('owner-b','tenant-b');this.addAccount('platform-owner',null,{role:'platform'});
+    this.sqlite.prepare('INSERT INTO account_sessions(hash,account_id,expires,version) VALUES(?,?,?,0)').run(hash(testPlatformToken),'platform-owner',Math.floor(Date.now()/1000)+3600);
   }
   addTenant(id){this.sqlite.prepare('INSERT INTO tenants(id,name,core_json) VALUES(?,?,?)').run(id,'Kitchen '+id,'{"stores":[]}');}
   addAccount(id,tenantId,{role='admin',accountRole='owner',status='active',storeId=null}={}) {
@@ -47,7 +51,7 @@ class D1 {
 }
 
 function request(route,body,actor='owner',extra={}) {
-  return new Request(ORIGIN+route,{...(body===undefined?{}:{method:'POST',body:JSON.stringify(body)}),headers:{Origin:ORIGIN,'Content-Type':'application/json','X-Test-Actor':actor},...extra});
+  return new Request(ORIGIN+route,{...(body===undefined?{}:{method:'POST',body:JSON.stringify(body)}),headers:{Origin:ORIGIN,'Content-Type':'application/json','X-Test-Actor':actor,...(actor==='platform'?{Cookie:'kuraflow_local_account='+testPlatformToken}:{})},...extra});
 }
 async function body(response,status=200){assert.equal(response.status,status);return response.json();}
 async function events(response){assert.equal(response.status,200);return (await response.text()).trim().split('\n').filter(Boolean).map(JSON.parse);}

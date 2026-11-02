@@ -5,7 +5,7 @@ import {build} from 'esbuild';
 import {JSDOM} from 'jsdom';
 import {setImmediate as tick} from 'node:timers/promises';
 import {tokyoDate} from '../../src/shared/settlement-data.js';
-const bundle=(await build({stdin:{contents:"export {createTasksUI} from './src/features/tasks/tasks-ui.js'; export {createOverviewUI} from './src/features/overview/overview-ui.js'; export {createPricingUI} from './src/features/catalogue/pricing-ui.js'; export {KitchenModel} from './src/shared/data.js';",resolveDir:projectRoot},bundle:true,write:false,format:'iife',globalName:'UI',logLevel:'silent'})).outputFiles[0].text;
+const bundle=(await build({stdin:{contents:"export {createTasksUI} from './src/features/tasks/tasks-ui.js'; export {createOverviewUI} from './src/features/overview/overview-ui.js'; export {createPricingUI} from './src/features/catalogue/pricing-ui.js'; export {KitchenModel} from './src/shared/data.js';",resolveDir:projectRoot},bundle:true,write:false,format:'iife',globalName:'UI',logLevel:'silent',plugins:[{name:'synthetic-business-seed',setup(builder){builder.onResolve({filter:/business-data\.js$/},()=>({path:projectRoot+'/tests/fixtures/business-seed.mjs'}));}}]})).outputFiles[0].text;
 function fixture(t){
  const dom=new JSDOM('<div id="app"></div><div id="overlay-root"></div>',{url:'http://localhost:8787/?page=tasks',runScripts:'outside-only'});t.after(()=>dom.window.close());const {window}=dom,document=window.document;window.eval(bundle);
  const model=new window.UI.KitchenModel();model.state.manualTasks=[];model.state.manualTaskOrder=[];model.state.orders=[{id:'unrelated-order',stage:'packing',deliveryDate:tokyoDate(),date:tokyoDate(),items:[],storeId:model.getStores()[0]?.id}];

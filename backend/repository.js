@@ -2,6 +2,7 @@ import { KitchenModel, SALE_UNIT_OPTIONS } from '../src/shared/data.js';
 import { resolveJapanAddress } from '../src/shared/japan-addresses.js';
 import { deriveNotificationEvents } from '../src/shared/notification-domain.js';
 import { notificationStatements } from './notifications.js';
+import { isDocumentTemplate } from '../src/shared/document-templates.js';
 
 const MAX_ACTIVE_ORDERS = 1000;
 const MAX_PRODUCTS = 5000;
@@ -10,7 +11,7 @@ const MAX_DOCUMENTS = 1000;
 const MAX_HISTORY = 200;
 const COMMANDS = new Set([
   'updateManualTask','reorderManualTasks','setProductCost','enableUnlimitedStock','createQuotePlan','renameQuotePlan','setQuotePlanPrice','setStoreQuotePlan','setQuotePlanMembers',
-  'applyAttachmentRows',
+  'applyAttachmentRows', 'createDispatchOrder',
   'setWarehouseStock', 'setStoreAllocation', 'setStoreUnitAllocation',
   'setPrice', 'setUnitQuote', 'setSaleUnits', 'setSaleUnitEquations', 'setWarehouseUnitStock', 'addProduct', 'deleteProduct', 'restoreProduct', 'addStore', 'updateStore', 'deleteStore',
   'submitOrder', 'setStage', 'packLine', 'confirmPackLine', 'setPackLineDone', 'setPackingNote', 'resolvePackingIssue', 'remindOrder', 'recordIssue', 'resolveOrderIssue', 'confirmDelivery', 'setStock', 'importProducts',
@@ -328,14 +329,24 @@ function validateCommand(principal, command) {
     if (command.args.length !== 1) reject('异常操作参数不正确。');
     identifier(command.args[0], '订单');
   }
-  if (command.type === 'submitOrder') {
+  if (['submitOrder','createDispatchOrder'].includes(command.type)) {
+    const dispatch=command.type==='createDispatchOrder';
+    if(dispatch?command.args.length!==6:command.args.length>5)reject('订单操作参数不正确。');
+    if(dispatch){
+      const source=command.args[5];plainObject(source,'原始内容');
+      if(Object.keys(source).some(k=>!['text','sources','attachments','documentTemplate','priceOverrides'].includes(k)))reject('原始内容格式不正确。');
+      if(source.priceOverrides!==undefined){plainObject(source.priceOverrides,'本次单价');if(Object.keys(source.priceOverrides).length>100)reject('报价数量过多。');}
+      if(source.documentTemplate!==undefined&&!isDocumentTemplate(source.documentTemplate))reject('请选择有效的纳品书模板。');
+      textField(source.text,'原始文字',6000);
+      if(!Array.isArray(source.sources)||source.sources.length>100||!Array.isArray(source.attachments)||source.attachments.length>3)reject('原始内容格式不正确。');
+    }
     identifier(command.args[0], '门店');
     if (principal.role === 'store' && command.args[0] !== principal.storeId) reject('只能为自己的门店订货。', 403, 'FORBIDDEN');
     plainObject(command.args[1], '购物车');
     if (Object.keys(command.args[1]).length > 100) reject('每张订单最多包含 100 种商品。');
     for (const id of Object.keys(command.args[1])) identifier(id, '商品');
     textField(command.args[2], '配送日期', 10, true);
-    if (command.args[2] < tokyoToday()) reject('配送日期不能早于日本当地今日。');
+    if (!dispatch && command.args[2] < tokyoToday()) reject('配送日期不能早于日本当地今日。');
     textField(command.args[3], '订单备注', 1000);
     if (command.args[4] != null) {
       plainObject(command.args[4], '售卖单位');
@@ -345,7 +356,7 @@ function validateCommand(principal, command) {
         if (!SALE_UNIT_OPTIONS.includes(unit)) reject('请选择有效售卖单位。');
       }
     }
-    if (command.expectedQuotes != null || principal.role === 'store') plainObject(command.expectedQuotes, '报价');
+    if (command.expectedQuotes != null || principal.role === 'store' || dispatch) plainObject(command.expectedQuotes, '报价');
     if (command.expectedQuotes != null) {
       if (Object.keys(command.expectedQuotes).length > 100) reject('报价数量过多。');
       for (const [pid, qty] of Object.entries(command.args[1])) {
@@ -447,15 +458,16 @@ function applyCommand(model, principal, command) {
     }
   }
   if (['setStage', 'packLine', 'confirmPackLine', 'setPackLineDone', 'setPackingNote', 'resolvePackingIssue', 'remindOrder', 'recordIssue', 'resolveOrderIssue', 'confirmDelivery'].includes(command.type)) assertOrderAccess(model, principal, args[0]);
-  if (command.type === 'submitOrder') {
+  if (['submitOrder','createDispatchOrder'].includes(command.type)) {
     assertExpectedQuotes(model, args, command.expectedQuotes);
     if (model.state.orders.filter(order => order.stage !== 'delivered').length >= MAX_ACTIVE_ORDERS) reject('未完成订单已达上限，请联系管理员处理。', 409, 'ACTIVE_ORDER_LIMIT');
-    const order = model.submitOrder(...args);
+    const order = model[command.type](...args);
     order.id = `CK-${tokyoToday().replaceAll('-', '')}-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
     order.date = tokyoToday();
-    order.origin = 'cloud';
+    order.origin = command.type==='createDispatchOrder'?'assisted_entry':'cloud';
     order.isDemo = false;
     order.createdBy = principal.userId;
+    if(command.type==='createDispatchOrder'){order.createdByName=principal.displayName||'';order.entryRequestId=command.idempotencyKey;}
     return order;
   }
   if (command.type === 'addProduct') {

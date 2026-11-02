@@ -8,16 +8,16 @@
 .notifications-event-list { max-height:min(54vh,500px); min-height:245px; overflow-y:auto; overscroll-behavior:contain; scrollbar-width:thin; }
 .notifications-event-list ol { margin:0; padding:0; list-style:none; display:flex; flex-direction:column; gap:5px; }
 .notification-event { display:flex; align-items:flex-start; gap:12px; padding:13px 10px; border-radius:6px; background:transparent; }
-.notification-event.is-unread { background:#f1f4f8; }
+.notification-event.is-unread { background:var(--ui-selected); }
 .notification-event-icon { display:grid; place-items:center; width:28px; height:28px; flex:none; color:#8497a7; margin-top:1px; }
 .notification-event-icon svg { width:18px; height:18px; }
 .notification-event-icon.has-issue { color:#ad7a60; }
 .notification-event-content { min-width:0; flex:1; }
 .notification-event-heading { display:flex; align-items:center; gap:8px; }
 .notification-event-heading strong { font-size:13px; line-height:1.6; font-weight:550; color:#394e60; overflow-wrap:anywhere; }
-.notification-unread-dot { width:6px; height:6px; flex:none; border-radius:50%; background:#6684ad; }
+.notification-unread-dot { width:6px; height:6px; flex:none; border-radius:50%; background:var(--ui-accent); }
 .notification-event-content > p { margin:4px 0 7px; color:#788a99; font-size:12px; line-height:1.65; white-space:pre-wrap; overflow-wrap:anywhere; }
-.notification-event-meta { display:flex; align-items:center; flex-wrap:wrap; gap:6px 12px; color:#91a0ac; font-size:10px; line-height:1.6; }
+.notification-event-meta { display:flex; align-items:center; flex-wrap:wrap; gap:6px 12px; color:var(--ui-muted); font-size:10px; line-height:1.6; }
 .notification-event-state { margin-left:auto; color:#7a8d9b; }
 .notification-event-state.is-resolved { color:#98a49f; }
 .notification-event-actions { display:flex; align-items:center; gap:16px; margin-top:6px; }

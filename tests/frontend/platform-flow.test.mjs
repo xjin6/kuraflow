@@ -8,7 +8,7 @@ import {JSDOM,VirtualConsole} from 'jsdom';
 const bundle=(await build({absWorkingDir:projectRoot,entryPoints:[browserSources['platform-app.js']],bundle:true,write:false,format:'esm',target:'es2022',logLevel:'silent'})).outputFiles[0].text;
 const kitchens=[{id:'tenant-a',name:'测试厨房甲',owner_name:'负责人甲',active:1,seats:1},{id:'tenant-b',name:'测试厨房乙',owner_name:'负责人乙',active:1,seats:0}];
 const config=(tenantId='tenant-a',changes={})=>({tenantId,name:kitchens.find(row=>row.id===tenantId)?.name,version:4,flow:{enabled:true,model:'model-one'},connection:{configured:true,hasToken:true,model:'model-one',models:[{id:'model-one',name:'模型一'},{id:'model-two',name:'模型二'}],fetchedAt:Date.now(),cacheState:'fresh'},...changes});
-const portals=(flowEnabled=false,multilingualEnabled=false)=>({admin:{flowEnabled,multilingualEnabled,notificationsEnabled:true},store:{flowEnabled:false,multilingualEnabled:false,notificationsEnabled:true}});
+const portals=(flowEnabled=false,multilingualEnabled=false)=>({admin:{flowEnabled,multilingualEnabled,notificationsEnabled:true,dispatchEnabled:false},store:{flowEnabled:false,multilingualEnabled:false,notificationsEnabled:true}});
 const response=(data,status=200)=>({ok:status>=200&&status<300,status,json:async()=>data});
 
 async function until(check,label='UI did not settle') {
@@ -192,7 +192,7 @@ test('feature matrix saves independent management and store controls without ove
     if(call.path==='/api/platform/flow')return response(config('tenant-a',{version:5}));
     throw Error(call.path);
   });
-  const form=await open(document);assert.equal(form.querySelectorAll('.portal-feature-matrix input').length,6);
+  const form=await open(document);assert.equal(form.querySelectorAll('.portal-feature-matrix input').length,7);
   change(window,form.elements.storeFlowEnabled,true);
   change(window,form.elements.adminNotificationsEnabled,false);
   change(window,form.elements.storeMultilingualEnabled,true);
@@ -200,7 +200,7 @@ test('feature matrix saves independent management and store controls without ove
   assert.equal(form.elements.storeNotificationsEnabled.checked,true);
   submit(window,form);await until(()=>!document.getElementById('accounts-flow-form'));
   assert.deepEqual(calls.find(call=>call.path==='/api/platform/flow').body.portals,{
-    admin:{flowEnabled:true,multilingualEnabled:true,notificationsEnabled:false},
+    admin:{flowEnabled:true,multilingualEnabled:true,notificationsEnabled:false,dispatchEnabled:false},
     store:{flowEnabled:true,multilingualEnabled:true,notificationsEnabled:true},
   });
 });
@@ -221,4 +221,15 @@ test('platform owner configures its own Flow namespace without customer feature 
   assert.ok(form.elements.flowEnabled);assert.equal(form.elements.storeFlowEnabled,undefined);
   submit(window,form);await until(()=>!document.getElementById('accounts-flow-form'));
   assert.deepEqual(calls.find(call=>call.path==='/api/platform/flow').body,{tenantId:'@platform',version:0,enabled:false,model:null});
+});
+
+test('platform dispatch switch saves independently without turning on either Flow portal',async t=>{
+  const current={admin:{flowEnabled:false,dispatchEnabled:false,multilingualEnabled:true,notificationsEnabled:true},store:{flowEnabled:false,multilingualEnabled:false,notificationsEnabled:true}};
+  const {window,document,calls}=await fixture(t,call=>{
+    if(call.path==='/api/platform/flow?tenant=tenant-a')return response(config('tenant-a',{flow:{enabled:false,model:'model-one'},portals:current}));
+    if(call.path==='/api/platform/flow')return response(config('tenant-a',{version:5}));throw Error(call.path);
+  });
+  const form=await open(document);const toggle=form.elements.dispatchEnabled;assert.ok(toggle);assert.equal(toggle.getAttribute('aria-label'),'管理端：开货纳品');assert.equal(toggle.checked,false);
+  change(window,toggle,true);submit(window,form);await until(()=>!document.getElementById('accounts-flow-form'));
+  const body=calls.find(c=>c.path==='/api/platform/flow').body;assert.equal(body.enabled,false);assert.equal(body.portals.admin.dispatchEnabled,true);assert.equal(body.portals.store.flowEnabled,false);assert.equal(body.portals.admin.multilingualEnabled,true);
 });

@@ -75,11 +75,19 @@ export function createFlowStore(env,{now=Date.now}={}) {
     const row=await db.prepare('SELECT data_cipher,version FROM flow_connections WHERE tenant_id=?').bind(tenantId).first();
     return row?{data:await decrypt('connection',[tenantId],row.data_cipher),version:row.version}:null;
   }
-  async function saveConnection(principal,data,expectedVersion=null) {
+  async function saveConnection(principal,data,expectedVersion=null,{writeGuard,commitStatements=[]}={}) {
     const tenantId=flowConnectionScope(principal,true),cipher=await encrypt('connection',[tenantId],data),updatedAt=new Date(now()).toISOString();
-    const result=expectedVersion===null
-      ?await db.prepare('INSERT INTO flow_connections(tenant_id,data_cipher,version,updated_at) VALUES(?,?,1,?) ON CONFLICT(tenant_id) DO NOTHING').bind(tenantId,cipher,updatedAt).run()
-      :await db.prepare('UPDATE flow_connections SET data_cipher=?,version=version+1,updated_at=? WHERE tenant_id=? AND version=?').bind(cipher,updatedAt,tenantId,version(expectedVersion)).run();
+    const condition=writeGuard?' AND ('+writeGuard.sql+')':'',params=writeGuard?.params||[];
+    const statement=expectedVersion===null
+      ?db.prepare('INSERT INTO flow_connections(tenant_id,data_cipher,version,updated_at) SELECT ?,?,1,? WHERE 1=1'+condition+' ON CONFLICT(tenant_id) DO NOTHING').bind(tenantId,cipher,updatedAt,...params)
+      :db.prepare('UPDATE flow_connections SET data_cipher=?,version=version+1,updated_at=? WHERE tenant_id=? AND version=?'+condition).bind(cipher,updatedAt,tenantId,version(expectedVersion),...params);
+    let result;
+    if(writeGuard||commitStatements.length){
+      // Credential CAS, session validity and audit are a single transaction.
+      // The options are trusted server context, not part of credential data.
+      try{[result]=await db.batch([statement,db.prepare('INSERT INTO auth_atomic_guard(id,ok) VALUES(1,CASE WHEN changes()=1 THEN 1 ELSE 0 END) ON CONFLICT(id) DO UPDATE SET ok=excluded.ok'),...commitStatements]);}
+      catch(error){if(/CHECK constraint/.test(String(error.message)))fail('模型连接已更新，请刷新后重试。',409);throw error;}
+    }else result=await statement.run();
     if(!changed(result))fail('模型连接已更新，请刷新后重试。',409);
     return {data,version:expectedVersion===null?1:expectedVersion+1};
   }

@@ -6,6 +6,7 @@ import {createNotificationsUI} from '../features/notifications/notifications-ui.
 import {createAccountsUI} from '../features/accounts/accounts-ui.js';
 import {setPortalIcon} from '../ui/portal-icon.js';
 import {initSelectControls} from '../ui/ui-controls.js';
+import {createSearchInput} from '../ui/search-input.js';
 const app=document.getElementById('app'),overlay=document.getElementById('overlay-root');
 const principal=window.__KURAFLOW_ACCOUNT_PRINCIPAL__;
 let flowUI=null,platformNotifications=null,portalFeatures=window.__KURAFLOW_UI_FEATURES__||{};
@@ -43,7 +44,8 @@ if(initialParams.get('page')==='stores')accounts.openStores(initialParams.get('t
 document.addEventListener('click',async event=>{const el=event.target.closest('[data-action]');if(!el||el.disabled||el.dataset.busy)return;const action=el.dataset.action;if(action==='platform-overlay'&&event.target!==el)return;event.preventDefault();el.dataset.busy='true';try{if(action==='close'||action==='platform-overlay')closeOverlay();else if(action==='platform-logout'){await request('/api/accounts/logout',{});location.href='/?login=platform';}else if(action==='platform-mobile'){mobile=!mobile;render();}else if(action==='platform-mobile-close'){mobile=false;render();}else if(action==='platform-own-team'){mobile=false;accounts.openPlatformTeam();}else if(action==='platform-notifications'){platformNotifications.open();}else if(action==='platform-kitchens'){mobile=false;active='kitchens';accounts.openKitchens();}else if(action==='platform-stores'){mobile=false;accounts.openStores();}else if(action==='platform-audit'){mobile=false;active='audit';accounts.openAudit();}else if(action.startsWith('accounts-'))await accounts.handleAction(action,el);else await platformNotifications?.handleAction(action,el);}catch(e){toast(e.message);}finally{delete el.dataset.busy;}});
 document.addEventListener('submit',async event=>{if(!event.target.getAttribute?.('id')?.startsWith('accounts-'))return;event.preventDefault();const form=event.target,submit=form.querySelector('[type=submit]');if(submit.disabled)return;submit.disabled=true;try{await accounts.handleSubmit(form);}catch(e){toast(e.message);}finally{submit.disabled=false;}});
 document.addEventListener('change',event=>accounts.handleChange(event.target));
-document.addEventListener('input',event=>{if(event.target.id==='accounts-search')accounts.search(event.target.value);});
+const searchInput=createSearchInput({ids:['accounts-search'],onSearch:value=>accounts.search(value)});
+document.addEventListener('input',event=>searchInput.handleInput(event));
 document.addEventListener('keydown',event=>{if(!overlay.firstChild)return;if(event.key==='Escape')closeOverlay();if(event.key==='Tab'){const nodes=[...overlay.querySelectorAll('button,input,textarea,select,a[href]')].filter(el=>!el.disabled&&el.getClientRects().length);if(!nodes.length)return;const first=nodes[0],last=nodes.at(-1);if(event.shiftKey&&document.activeElement===first){event.preventDefault();last.focus();}else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first.focus();}}});
 platformNotifications=createNotificationsUI({
  list:params=>request('/api/notifications?'+new URLSearchParams({...params,includeDemo:params.includeDemo?'1':'0'})),

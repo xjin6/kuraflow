@@ -82,10 +82,17 @@ function citation(kind, id, label, extra = {}) {
 }
 
 function indexSnapshot(snapshot) {
-  const model = Object.assign(Object.create(KitchenModel.prototype), {state:snapshot.state});
   const state = snapshot.state || {}, records = [];
   const stores = new Map((state.stores || []).map(row => [row.id, row]));
   const products = new Map((state.products || []).map(row => [row.id, row]));
+  const reservedByProduct = new Map();
+  for (const order of state.orders || []) {
+    if (!STAGES.slice(0, 4).includes(order.stage)) continue;
+    const orderAmounts = new Map();
+    for (const line of order.items || []) orderAmounts.set(line.productId,
+      (orderAmounts.get(line.productId) || 0) + (number(line.baseQty ?? line.qty) || 0));
+    for (const [id, value] of orderAmounts) reservedByProduct.set(id, (reservedByProduct.get(id) || 0) + value);
+  }
   const add = (kind, id, label, data, extra = {}) => {
     const source = citation(kind, id, label, extra);
     records.push({ kind, id, label, data, source, search: JSON.stringify([label, data]).toLocaleLowerCase() });
@@ -96,8 +103,7 @@ function indexSnapshot(snapshot) {
   });
   for (const product of products.values()) {
     const available = product.stockUnlimited?null:number(state.inventory?.[product.id]);
-    const reserved = (state.orders || []).filter(row => STAGES.slice(0, 4).includes(row.stage)).reduce((sum, row) =>
-      sum + (row.items || []).filter(line => line.productId === product.id).reduce((n, line) => n + (number(line.baseQty ?? line.qty) || 0), 0), 0);
+    const reserved = reservedByProduct.get(product.id) || 0;
     add('product', product.id, product.name || product.id, {
       ...select(product, ['id', 'name', 'familyName', 'category', 'unit', 'spec', 'description', 'temperature', 'deletedAt','costPrice','stockUnlimited']),
       saleUnits: (product.saleUnits || []).map(row => select(row, ['unit', 'perBase'])),
@@ -120,18 +126,6 @@ function indexSnapshot(snapshot) {
     totals: select(document.totals, ['net', 'tax', 'total', 'subtotalPrinted', 'taxPrinted', 'grandTotalPrinted', 'lineAmountsSumExact']),
     lines: (document.lines || []).map(row => select(row, ['productId', 'productName', 'descriptionRaw', 'specRaw', 'quantity', 'unit', 'unitNormalized', 'quantityMode', 'unitPrice', 'priceTaxBasis', 'lineAmount', 'currency', 'taxRatePercent', 'qty', 'price', 'unitRaw', 'net', 'tax', 'total', 'lineType', 'category', 'transactionDate'])),
   }, { storeId: document.storeId });
-  for (const store of stores.values()) for (const product of products.values()) {
-    const quotes = new Map();
-    for (const {unit} of model.getSaleUnits(product.id)) {
-      const resolved = model.getUnitQuote(store.id, product.id, unit);
-      if (resolved.price !== null) quotes.set(unit, quoteFields(resolved));
-    }
-    for (const [unit, quote] of quotes) {
-      const id = `${store.id}|${product.id}|${unit}`;
-      add('quote', id, `${store.name} · ${product.name} · ${unit}`, { storeId: store.id, storeName: store.name, productId: product.id, productName: product.name, unit, ...quote,
-        deletedAt: store.deletedAt || product.deletedAt || null }, { storeId: store.id });
-    }
-  }
   for (const [group, rows] of Object.entries(snapshot.materials || {})) {
     if (!['materialCosts', 'procurementAttachment'].includes(group) || !Array.isArray(rows)) continue;
     rows.forEach((row, index) => add('cost', `${group}:${index}`, row.name || row.productName || row.descriptionRaw || `采购成本 ${index + 1}`, {
@@ -142,6 +136,54 @@ function indexSnapshot(snapshot) {
     }));
   }
   return records;
+}
+
+// Quote observations are a potentially large store × product × unit cross
+// product. Iterate on demand and retain only the requested result page.
+function* quoteRecords(snapshot, wantedId) {
+  const state = snapshot.state || {};
+  const products = new Map((state.products || []).map(row => [row.id, row]));
+  const stores = new Map((state.stores || []).map(row => [row.id, row]));
+  const units = new Map();
+  const model = Object.assign(Object.create(KitchenModel.prototype), {
+    state, getProduct:id=>products.get(id), getStore:id=>stores.get(id),
+    getSaleUnits(id) {
+      if (!units.has(id)) units.set(id, KitchenModel.prototype.getSaleUnits.call(this,id));
+      return units.get(id);
+    },
+  });
+  const selected = typeof wantedId === 'string' ? wantedId.split('|') : null;
+  for (const store of stores.values()) {
+    if (selected && store.id !== selected[0]) continue;
+    for (const product of products.values()) {
+      if (selected && product.id !== selected[1]) continue;
+      const seenUnits = new Set();
+      for (const {unit} of model.getSaleUnits(product.id)) {
+        if (seenUnits.has(unit)) continue;
+        seenUnits.add(unit);
+        if (selected && unit !== selected[2]) continue;
+        const resolved = model.getUnitQuote(store.id,product.id,unit);
+        if (resolved.price === null) continue;
+        const id = `${store.id}|${product.id}|${unit}`, label = `${store.name} · ${product.name} · ${unit}`;
+        if (wantedId !== undefined && id !== wantedId) continue;
+        const data = {storeId:store.id,storeName:store.name,productId:product.id,productName:product.name,unit,...quoteFields(resolved),deletedAt:store.deletedAt||product.deletedAt||null};
+        yield {kind:'quote',id,label,data,
+          get source(){return citation('quote',id,label,{storeId:store.id});},
+          get search(){return JSON.stringify([label,data]).toLocaleLowerCase();},
+        };
+      }
+    }
+  }
+}
+
+function* searchableRecords(snapshot, records, kind) {
+  if (kind === 'quote') { yield* quoteRecords(snapshot); return; }
+  if (kind !== 'all') { yield* records.filter(row=>row.kind===kind); return; }
+  // Preserve the original search ordering: quotes precede cost references.
+  const costs = records.findIndex(row=>row.kind==='cost'), end = costs < 0 ? records.length : costs;
+  yield* records.slice(0,end);
+  yield* quoteRecords(snapshot);
+  if (costs >= 0) yield* records.slice(costs);
 }
 
 function paging(args = {}) {
@@ -214,16 +256,20 @@ export function createFlowDataTools({ db, principal, loadSnapshot } = {}) {
       const { snapshot, records } = await get(), kind = validateKind(args.kind), { limit, offset } = paging(args);
       if (args.query != null && (typeof args.query !== 'string' || args.query.length > 300)) fail('搜索文字请控制在 300 字以内。');
       const terms = text(args.query).trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
-      const filtered = records.filter(row => (kind === 'all' || row.kind === kind) && (args.includeDeleted || !row.data.deletedAt)
-        && terms.every(term => row.search.includes(term)));
-      return { ...metadata(snapshot), total: filtered.length, offset, nextOffset: offset + limit < filtered.length ? offset + limit : null,
-        results: filtered.slice(offset, offset + limit).map(row => ({ kind: row.kind, id: row.id, label: row.label, source: row.source,
+      const matches=[];let total=0;
+      for (const row of searchableRecords(snapshot,records,kind)) {
+        if ((!args.includeDeleted && row.data.deletedAt) || !terms.every(term=>row.search.includes(term))) continue;
+        if(total>=offset&&matches.length<limit)matches.push(row);
+        total++;
+      }
+      return { ...metadata(snapshot), total, offset, nextOffset: offset + limit < total ? offset + limit : null,
+        results: matches.map(row => ({ kind: row.kind, id: row.id, label: row.label, source: row.source,
           excerpt: JSON.stringify(row.data).slice(0, 550), excerptTruncated: JSON.stringify(row.data).length > 550 })) };
     },
     async flow_get_record(args = {}) {
       const { snapshot, records } = await get(), kind = validateKind(args.kind), { limit, offset } = paging(args);
       if (kind === 'all' || typeof args.id !== 'string' || args.id.length > 500) fail('请选择有效的记录。');
-      const record = records.find(row => row.kind === kind && row.id === args.id);
+      const record = kind==='quote' ? quoteRecords(snapshot,args.id).next().value : records.find(row => row.kind === kind && row.id === args.id);
       if (!record) fail('在当前公司的资料中未找到这条记录。', 'FLOW_RECORD_NOT_FOUND', 404);
       const data = copy(record.data), lineKey = Array.isArray(data.items) ? 'items' : Array.isArray(data.lines) ? 'lines' : null;
       let lines = null;
@@ -251,7 +297,7 @@ export function createFlowDataTools({ db, principal, loadSnapshot } = {}) {
         ...summarize(delivered.filter(row => row.storeId === id)), source: citation('store', id, records.find(row => row.kind === 'store' && row.id === id)?.label || id) }))
         .sort((a, b) => b.knownAmount - a.knownAmount);
       return { ...metadata(snapshot), range: { from: args.from || null, to: args.to || null }, currency: snapshot.state?.settings?.currency || 'JPY',
-        basis: '按送达日期筛选已送达订单，以订单保存的历史单价 × 数量计算商品金额；不推算未知价格、税款、运费或收款状态。',
+        basis: '按配送日期筛选已送达订单，以订单保存的历史单价 × 数量计算商品金额；不推算未知价格、税款、运费或收款状态。',
         includeDemo: Boolean(args.includeDemo), allOrderHistoryCount: all.length, excludedDemoOrders: args.includeDemo ? 0 : all.filter(row => row.isDemo).length,
         selectedOrderCount: selected.length, stages, delivered: summarize(delivered), byStore,
         undatedOrders: all.filter(row => !deliveryDay(row) && (args.includeDemo || !row.isDemo)).length,

@@ -1,8 +1,31 @@
 import {t, tx, ta, setI18nText, getLocale} from "../i18n/index.js";
 let selectInitialized=false,dateInitialized=false;
+const effectivelyDisabled = input => input.matches(':disabled');
+const nativeLabel = input => [...input.labels].map(label => {
+  const copy=label.cloneNode(true);
+  copy.querySelectorAll('.ui-select, .ui-date, select, input, svg').forEach(node=>node.remove());
+  return copy.textContent.trim();
+}).filter(Boolean).join(' ');
+
+// Data-driven rows often have no DOM id. Recover only an unambiguous native
+// field after a synchronous rerender, rather than moving focus to an arbitrary row.
+function controlIdentity(input) {
+  return {tag:input.tagName.toLowerCase(),type:input.type,id:input.id,formId:input.form?.getAttribute('id')||'',
+    attributes:[...input.attributes].filter(attribute=>attribute.name==='name'||attribute.name.startsWith('data-')&&!attribute.name.startsWith('data-i18n-')).map(attribute=>[attribute.name,attribute.value])};
+}
+function replacementControl(identity) {
+  const matches=input=>input?.tagName.toLowerCase()===identity.tag&&input.type===identity.type&&(input.form?.getAttribute('id')||'')===identity.formId;
+  if(identity.id){const input=document.getElementById(identity.id);return matches(input)?input:null;}
+  if(!identity.attributes.length)return null;
+  const candidates=[...document.querySelectorAll(identity.tag)].filter(input=>matches(input)&&identity.attributes.every(([name,value])=>input.getAttribute(name)===value));
+  return candidates.length===1?candidates[0]:null;
+}
 // Keep native form values and validation while rendering one shared select UI.
 export function initSelectControls() {
-  if(selectInitialized)return;selectInitialized=true;
+  if(selectInitialized)return;
+  const body=document.body;
+  if(!body){document.addEventListener('DOMContentLoaded',initSelectControls,{once:true});return;}
+  selectInitialized=true;
   initDateControls();
   const controls = new Map();
   let sequence = 0, opened = null, typeBuffer = '', typeTimer;
@@ -25,19 +48,20 @@ export function initSelectControls() {
   function sync(control) {
     const { select, trigger, text, wrapper } = control;
     const option = select.selectedOptions[0];
-    const label = select.getAttribute('aria-label') || [...select.labels].map(el => el.textContent.trim()).join(' ') || '选择';
+    const label = select.getAttribute('aria-label') || nativeLabel(select) || t('请选择');
     control.label = label;
     setI18nText(text, () => (option?.textContent || t("请选择")), "textContent");
-    trigger.disabled = select.disabled;
+    trigger.disabled = effectivelyDisabled(select);
     trigger.setAttribute('aria-label', label);
     trigger.setAttribute('aria-required', String(select.required));
     if (select.hasAttribute('aria-describedby')) trigger.setAttribute('aria-describedby', select.getAttribute('aria-describedby'));
+    else trigger.removeAttribute('aria-describedby');
     if (select.hasAttribute('aria-invalid')) trigger.setAttribute('aria-invalid', select.getAttribute('aria-invalid'));
     else trigger.removeAttribute('aria-invalid');
     wrapper.classList.toggle('is-placeholder', !select.value);
-    wrapper.classList.toggle('is-disabled', select.disabled);
+    wrapper.classList.toggle('is-disabled', trigger.disabled);
     if (opened === control) {
-      if (select.disabled || !select.isConnected) close();
+      if (trigger.disabled || !select.isConnected) close();
       else renderOptions(control);
     }
   }
@@ -52,16 +76,21 @@ export function initSelectControls() {
     const availableAbove = rect.top - topEdge - gap - margin;
     const compact = control.select.closest('.sale-unit-picker');
     const heightLimit = compact ? 224 : 320;
-    const desired = Math.min(heightLimit, control.list.scrollHeight + (control.search ? 54 : 0) + (compact ? 8 : 12));
-    const above = availableBelow < Math.min(desired, 180) && availableAbove > availableBelow;
-    const maxHeight = Math.max(64, Math.min(heightLimit, above ? availableAbove : availableBelow));
     const naturalWidth = compact ? Math.min(160, Math.max(rect.width, 80, control.list.scrollWidth + 8)) : Math.max(rect.width, 180);
     const menuWidth = Math.min(naturalWidth, width - margin * 2);
+    // Measure wrapping at the actual menu width before fitting the menu inside
+    // visualViewport, which can shrink independently when a phone keyboard opens.
+    control.menu.style.width = `${menuWidth}px`;
+    const desired = Math.min(heightLimit, control.menu.scrollHeight || control.list.scrollHeight + (control.search ? 54 : 0) + (compact ? 8 : 12));
+    const above = availableBelow < Math.min(desired, 180) && availableAbove > availableBelow;
+    const maxHeight = Math.max(0,Math.min(heightLimit,height-margin*2,Math.max(64,above?availableAbove:availableBelow)));
+    const menuHeight = Math.min(desired,maxHeight);
+    const top = above ? rect.top-gap-menuHeight : rect.bottom+gap;
     Object.assign(control.menu.style, {
       width: `${menuWidth}px`, maxHeight: `${maxHeight}px`,
       left: `${Math.max(leftEdge + margin, Math.min(rect.left, leftEdge + width - menuWidth - margin))}px`,
-      top: `${above ? rect.top - gap : rect.bottom + gap}px`,
-      transform: above ? 'translateY(-100%)' : 'none',
+      top: `${Math.max(topEdge+margin,Math.min(top,topEdge+height-menuHeight-margin))}px`,
+      transform: 'none',
     });
   }
 
@@ -111,7 +140,7 @@ export function initSelectControls() {
   }
 
   function open(control, focusSearch = false) {
-    if (control.select.disabled) return;
+    if (effectivelyDisabled(control.select)) return;
     close();
     opened = control;
     const menu = document.createElement('div'); menu.className = 'ui-select-menu';
@@ -140,18 +169,19 @@ export function initSelectControls() {
 
   function commit(control, index) {
     const option = control.select.options[index];
-    if (!option || option.disabled || option.parentElement.disabled || control.select.disabled) return;
+    if (!option || option.disabled || option.parentElement.disabled || effectivelyDisabled(control.select)) return;
     const previous = control.select.value;
     control.select.selectedIndex = index;
     control.select.removeAttribute('aria-invalid');
     close(true); sync(control);
     if (control.select.value !== previous) {
+      const identity=controlIdentity(control.select);
       control.select.dispatchEvent(new Event('input', { bubbles: true }));
       control.select.dispatchEvent(new Event('change', { bubbles: true }));
       // Some screens render again when the selection changes. Keep keyboard focus.
       queueMicrotask(() => {
         if (control.trigger.isConnected) return;
-        const replacement = control.select.id ? document.getElementById(control.select.id) : control.select.dataset.cartUnit ? document.querySelector(`select[data-cart-unit="${CSS.escape(control.select.dataset.cartUnit)}"]`) : null;
+        const replacement = replacementControl(identity);
         controls.get(replacement)?.trigger.focus({ preventScroll: true });
       });
     }
@@ -216,18 +246,19 @@ export function initSelectControls() {
     if (root.matches?.('select')) enhance(root);
     root.querySelectorAll?.('select').forEach(enhance);
   }
-  scan(document.body);
+  scan(body);
   new MutationObserver(records => {
     for (const record of records) {
       if (record.type === 'childList') record.addedNodes.forEach(node => { if (node.nodeType === 1) scan(node); });
       const select = record.target.closest?.('select');
       if (controls.has(select)) sync(controls.get(select));
+      if(record.type==='attributes'&&record.target.matches?.('fieldset'))for(const [input,control] of controls)if(record.target.contains(input))sync(control);
     }
     for (const [select, control] of controls) if (!select.isConnected) {
       if (opened === control) close();
       controls.delete(select);
     }
-  }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['disabled', 'required', 'selected', 'aria-label', 'aria-invalid', 'label'] });
+  }).observe(body, { subtree: true, childList: true, attributes: true, attributeFilter: ['disabled', 'required', 'selected', 'hidden', 'aria-label', 'aria-invalid', 'aria-describedby', 'label'] });
   document.addEventListener('change', event => { if (controls.has(event.target)) sync(controls.get(event.target)); }, true);
   document.addEventListener('reset', () => queueMicrotask(() => controls.forEach(sync)));
   document.addEventListener('kuraflow:language-change',()=>{close();controls.forEach(sync);});
@@ -248,7 +279,10 @@ export function initSelectControls() {
 // A shared calendar keeps date entry consistent with the rest of the interface.
 // Native inputs remain the source of truth for forms and existing change handlers.
 export function initDateControls() {
-  if(dateInitialized)return;dateInitialized=true;
+  if(dateInitialized)return;
+  const body=document.body;
+  if(!body){document.addEventListener('DOMContentLoaded',initDateControls,{once:true});return;}
+  dateInitialized=true;
   if (document.documentElement.dataset.dateControlsReady) return;
   document.documentElement.dataset.dateControlsReady = 'true';
   const controls = new Map();
@@ -287,13 +321,10 @@ export function initDateControls() {
 
   function sync(control) {
     const { input, trigger, wrapper } = control;
-    const label = input.getAttribute('aria-label') || [...input.labels].map(el => {
-      const copy = el.cloneNode(true); copy.querySelectorAll('.ui-date, input, svg').forEach(node => node.remove());
-      return copy.textContent.trim();
-    }).join(' ') || '选择日期';
+    const label = input.getAttribute('aria-label') || nativeLabel(input) || t('选择日期');
     control.label = label;
     setI18nText(control.text, () => (input.value ? input.value.replaceAll('-', ' / ') : t("选择日期")), "textContent");
-    trigger.disabled = input.disabled || input.readOnly;
+    trigger.disabled = effectivelyDisabled(input) || input.readOnly;
     trigger.setAttribute('aria-label', `${label}${input.value ? '，' + dateLabel(input.value) : ''}`);
     trigger.setAttribute('aria-required', String(input.required));
     if (input.hasAttribute('aria-describedby')) trigger.setAttribute('aria-describedby', input.getAttribute('aria-describedby'));
@@ -384,7 +415,7 @@ export function initDateControls() {
   }
 
   function open(control) {
-    if (control.trigger.disabled) return;
+    if (effectivelyDisabled(control.input) || control.input.readOnly) return;
     close(); opened = control;
     control.active = clamp(control, control.input.value || today());
     const selected = parse(control.active) || parse(today());
@@ -409,16 +440,17 @@ export function initDateControls() {
   }
 
   function commit(control, value) {
-    if (control.input.disabled || control.input.readOnly || (value && !allowed(control, value)) || (!value && control.input.required)) return;
+    if (effectivelyDisabled(control.input) || control.input.readOnly || (value && !allowed(control, value)) || (!value && control.input.required)) return;
     const previous = control.input.value;
     control.input.value = value; control.input.removeAttribute('aria-invalid');
     close(true); sync(control);
     if (value !== previous) {
+      const identity=controlIdentity(control.input);
       control.input.dispatchEvent(new Event('input', { bubbles: true }));
       control.input.dispatchEvent(new Event('change', { bubbles: true }));
       queueMicrotask(() => {
-        if (control.trigger.isConnected || !control.input.id) return;
-        controls.get(document.getElementById(control.input.id))?.trigger.focus({ preventScroll: true });
+        if (control.trigger.isConnected) return;
+        controls.get(replacementControl(identity))?.trigger.focus({ preventScroll: true });
       });
     }
   }
@@ -447,16 +479,17 @@ export function initDateControls() {
     if (root.matches?.('input[type="date"]')) enhance(root);
     root.querySelectorAll?.('input[type="date"]').forEach(enhance);
   }
-  scan(document.body);
+  scan(body);
   new MutationObserver(records => {
     for (const record of records) {
       if (record.type === 'childList') record.addedNodes.forEach(node => { if (node.nodeType === 1) scan(node); });
       if (controls.has(record.target)) sync(controls.get(record.target));
+      if(record.type==='attributes'&&record.target.matches?.('fieldset'))for(const [input,control] of controls)if(record.target.contains(input))sync(control);
     }
     for (const [input, control] of controls) if (!input.isConnected) {
       if (opened === control) close(); controls.delete(input);
     }
-  }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['disabled', 'readonly', 'required', 'value', 'min', 'max', 'aria-label', 'aria-invalid', 'aria-describedby'] });
+  }).observe(body, { subtree: true, childList: true, attributes: true, attributeFilter: ['disabled', 'readonly', 'required', 'value', 'min', 'max', 'aria-label', 'aria-invalid', 'aria-describedby'] });
   document.addEventListener('change', event => { if (controls.has(event.target)) sync(controls.get(event.target)); }, true);
   document.addEventListener('reset', () => queueMicrotask(() => controls.forEach(sync)));
   document.addEventListener('kuraflow:language-change',()=>{close();controls.forEach(sync);});

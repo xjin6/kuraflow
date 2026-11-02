@@ -1,8 +1,8 @@
-import {getIdentity} from './accounts.js';
+import {getIdentity,accountMutationGuard} from './accounts.js';
 import {createFlowStore} from './flow-store.js';
 import {createFlowProvider} from './flow-provider.js';
 import {PLATFORM_FLOW_SCOPE,flowConnectionScope} from './flow-scope.js';
-import {getPortalFeaturePolicy,getPortalFeatureMatrix,checkedPortalFlags,portalFeatureStatement} from './portal-features.js';
+import {getPortalFeaturePolicy,getPortalFeatureMatrix,checkedPortalFlags,portalFeatureStatement,dispatchFeatureStatement} from './portal-features.js';
 
 const headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Cross-Origin-Resource-Policy':'same-origin'};
 const json=(value,status=200)=>Response.json(value,{status,headers});
@@ -77,6 +77,10 @@ export async function handlePlatformFlow(request,env,ctx,{identity=getIdentity,s
   if(!/^\/api\/platform\/flow(?:\/(?:connection|models))?$/.test(url.pathname))return null;
   try {
     const actor=await identity(request,env);assertPlatform(actor);
+    const checkAccess=async()=>{
+      const current=await identity(request,env);assertPlatform(current);
+      if(['userId','role','accountRole','tenantId','storeId'].some(key=>(current[key]??null)!==(actor[key]??null))||(current.version??0)!==(actor.version??0))fail('登录状态已变更，请重新登录。',401);
+    };
     if(!['GET','POST'].includes(request.method)||request.method==='GET'&&url.pathname!=='/api/platform/flow')fail('接口不存在。',404);
     if(request.method==='POST')origin(request,env);
     const body=request.method==='POST'?await bodyOf(request):{},tenantId=body.tenantId??url.searchParams.get('tenant');
@@ -97,10 +101,11 @@ export async function handlePlatformFlow(request,env,ctx,{identity=getIdentity,s
       return json({tenantId,name:String(tenant.name||'').slice(0,160),version:policy.version,flow:{enabled:policy.enabled,model},multilingual:{enabled:multilingualEnabled},...(matrix?{portals:{admin:matrix.admin,store:matrix.store}}:{}),connection});
     };
     if(request.method==='GET')return await reply();
+    const writeGuard=url.pathname.endsWith('/models')?null:await accountMutationGuard(request,env,actor);
     if(url.pathname.endsWith('/connection')) {
       if(Object.keys(body).some(key=>!['tenantId','token'].includes(key)))fail('连接内容格式不正确。');
-      snapshot=await provider.loginToken(target,body.token);
-      await audit(db,actor,'flow.connection.update',tenantId).run();
+      snapshot=await provider.loginToken(target,body.token,{beforeSave:checkAccess,writeGuard,commitStatements:[audit(db,actor,'flow.connection.update',tenantId)]});
+      await checkAccess();
       return await reply();
     }
     if(url.pathname.endsWith('/models')) {
@@ -110,15 +115,16 @@ export async function handlePlatformFlow(request,env,ctx,{identity=getIdentity,s
     if(Object.keys(body).some(key=>!['tenantId','version','enabled','model','multilingualEnabled','portals'].includes(key))||typeof body.enabled!=='boolean'||!Number.isSafeInteger(body.version)||body.version<0||body.model!=null&&!safeModel(body.model)||Object.hasOwn(body,'multilingualEnabled')&&typeof body.multilingualEnabled!=='boolean')fail('功能配置格式不正确。');
     if(body.version!==policy.version)fail('功能配置已更新，请重新打开后重试。',409);
     if(platformScope&&(body.portals||body.multilingualEnabled===false))fail('平台功能配置格式不正确。');
-    const portals=body.portals?checkedPortalFlags(body.portals):matrix?{admin:{...matrix.admin,flowEnabled:body.enabled},store:{...matrix.store}}:null;
+    const portals=body.portals?checkedPortalFlags(body.portals,matrix):matrix?{admin:{...matrix.admin,flowEnabled:body.enabled},store:{...matrix.store}}:null;
     if(portals&&portals.admin.flowEnabled!==body.enabled)fail('功能配置格式不正确。');
     if(portals&&!body.portals&&Object.hasOwn(body,'multilingualEnabled')){portals.admin.multilingualEnabled=body.multilingualEnabled;portals.store.multilingualEnabled=body.multilingualEnabled;}
     const hasLanguage=Object.hasOwn(body,'multilingualEnabled'),languageChanged=hasLanguage&&body.multilingualEnabled!==multilingualEnabled;
-    const languageOnly=(hasLanguage||body.portals)&&body.enabled===policy.enabled&&(body.model==null||body.model===policy.model)&&(!portals||portals.store.flowEnabled===matrix.store.flowEnabled);
-    const disabling=(policy.enabled||matrix?.store.flowEnabled)&&!body.enabled&&!portals?.store.flowEnabled;
+    const languageOnly=(hasLanguage||body.portals)&&body.enabled===policy.enabled&&(body.model==null||body.model===policy.model)&&(!portals||portals.store.flowEnabled===matrix.store.flowEnabled&&portals.admin.dispatchEnabled===matrix.admin.dispatchEnabled);
+    const disabling=(policy.enabled||matrix?.store.flowEnabled||matrix?.admin.dispatchEnabled)&&!body.enabled&&!portals?.store.flowEnabled&&!portals?.admin.dispatchEnabled;
     const changingModel=!disabling&&body.model!=null&&body.model!==policy.model;
     let model=disabling?policy.model:body.model??policy.model,connectionVersion=null;
-    if(!languageOnly&&(body.enabled||portals?.store.flowEnabled||changingModel)) {
+    const enablingAI=body.enabled&&!policy.enabled||portals?.store.flowEnabled&&!matrix?.store.flowEnabled||portals?.admin.dispatchEnabled&&!matrix?.admin.dispatchEnabled;
+    if(enablingAI||changingModel) {
       saved=await store.getConnection(target);connectionVersion=saved?.version;
       if(!saved?.data?.githubToken)fail('请先连接 GitHub Copilot。',409);
       snapshot=await provider.status(target);
@@ -127,19 +133,22 @@ export async function handlePlatformFlow(request,env,ctx,{identity=getIdentity,s
       if(snapshot.stale)fail('模型目录暂未刷新，请刷新成功后再保存。',409);
       if(!safeModel(model)||!snapshot.models?.some(row=>row.id===model))fail('请选择当前可用的模型。');
     }
-    const stamp=new Date().toISOString(),connectionGuard=connectionVersion==null?'':' AND EXISTS(SELECT 1 FROM flow_connections WHERE tenant_id=? AND version=?)';
+    const stamp=new Date().toISOString(),connectionGuard=connectionVersion==null?'':' AND EXISTS(SELECT 1 FROM flow_connections WHERE tenant_id=? AND version=?)',sessionGuard=' AND ('+writeGuard.sql+')';
     const params=platformScope?[body.enabled?1:0,model,stamp,policy.version]:policy.version===0?[tenantId,body.enabled?1:0,model,stamp,tenantId]:[body.enabled?1:0,model,stamp,tenantId,policy.version];
     if(connectionVersion!=null)params.push(tenantId,connectionVersion);
-    const statement=platformScope?db.prepare('UPDATE platform_features SET flow_enabled=?,flow_model=?,version=version+1,updated_at=? WHERE id=1 AND version=?'+connectionGuard).bind(...params):policy.version===0
-      ?db.prepare('INSERT INTO tenant_features(tenant_id,flow_enabled,flow_model,version,updated_at) SELECT ?,?,?,1,? WHERE EXISTS(SELECT 1 FROM tenants WHERE id=?)'+connectionGuard+' ON CONFLICT(tenant_id) DO NOTHING').bind(...params)
-      :db.prepare('UPDATE tenant_features SET flow_enabled=?,flow_model=?,version=version+1,updated_at=? WHERE tenant_id=? AND version=?'+connectionGuard).bind(...params);
+    params.push(...writeGuard.params);
+    const statement=platformScope?db.prepare('UPDATE platform_features SET flow_enabled=?,flow_model=?,version=version+1,updated_at=? WHERE id=1 AND version=?'+connectionGuard+sessionGuard).bind(...params):policy.version===0
+      ?db.prepare('INSERT INTO tenant_features(tenant_id,flow_enabled,flow_model,version,updated_at) SELECT ?,?,?,1,? WHERE EXISTS(SELECT 1 FROM tenants WHERE id=?)'+connectionGuard+sessionGuard+' ON CONFLICT(tenant_id) DO NOTHING').bind(...params)
+      :db.prepare('UPDATE tenant_features SET flow_enabled=?,flow_model=?,version=version+1,updated_at=? WHERE tenant_id=? AND version=?'+connectionGuard+sessionGuard).bind(...params);
     // Both feature families and their audits share the same CAS transaction.
     const statements=[statement,db.prepare('INSERT INTO auth_atomic_guard(id,ok) VALUES(1,CASE WHEN changes()=1 THEN 1 ELSE 0 END) ON CONFLICT(id) DO UPDATE SET ok=excluded.ok')];
     if(!platformScope&&hasLanguage)statements.push(db.prepare('INSERT INTO tenant_ui_features(tenant_id,multilingual_enabled,updated_at) VALUES(?,?,?) ON CONFLICT(tenant_id) DO UPDATE SET multilingual_enabled=excluded.multilingual_enabled,updated_at=excluded.updated_at').bind(tenantId,body.multilingualEnabled?1:0,stamp));
-    if(portals)statements.push(portalFeatureStatement(db,tenantId,portals,stamp));
+    if(portals)statements.push(portalFeatureStatement(db,tenantId,portals,stamp),dispatchFeatureStatement(db,tenantId,portals,stamp));
     if(body.portals)statements.push(audit(db,actor,'portal.features.update',tenantId));
-    if(!languageOnly)statements.push(audit(db,actor,body.enabled?'flow.feature.enable':'flow.feature.disable',tenantId));
+    if(!languageOnly&&(!body.portals||body.enabled!==policy.enabled||changingModel||portals?.store.flowEnabled!==matrix?.store.flowEnabled))statements.push(audit(db,actor,body.enabled?'flow.feature.enable':'flow.feature.disable',tenantId));
+    if(portals&&portals.admin.dispatchEnabled!==matrix.admin.dispatchEnabled)statements.push(audit(db,actor,portals.admin.dispatchEnabled?'dispatch.feature.enable':'dispatch.feature.disable',tenantId));
     if(languageChanged)statements.push(audit(db,actor,body.multilingualEnabled?'ui.multilingual.enable':'ui.multilingual.disable',tenantId));
+    await checkAccess();
     try {await db.batch(statements);}
     catch(error){if(/CHECK constraint|UNIQUE constraint/.test(error?.message||''))fail('功能或模型连接已更新，请重新打开后重试。',409);throw error;}
     policy={enabled:body.enabled,model,version:policy.version+1};

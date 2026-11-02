@@ -198,13 +198,14 @@ export function createFlowProvider({store, fetchImpl = fetch, now = Date.now, re
       return {...(latestCache ? fromSnapshot(latestCache, 'stale') : connectedBase), cacheState:'stale', stale:true, refreshError:message, message:latestCache ? message+' 当前显示上次读取的列表。' : message, retryable:true, retryAfterSeconds:error?.code === 'FLOW_RATE_LIMIT' ? 60 : 5};
     } finally { clock.close(); }
   }
-  async function loginToken(principal, candidate) {
+  async function loginToken(principal, candidate, {beforeSave,writeGuard,commitStatements=[]}={}) {
     scope(principal, true);
     if (typeof candidate !== 'string' || candidate.length > 4096 || !safeGitHubToken(candidate.trim())) throw problem('FLOW_INVALID_INPUT', '请粘贴完整的 GitHub Token。', 400);
     const current = await store.getConnection(principal), token = candidate.trim();
     const state = await verify(token);
     const model = current?.data.model || state.models[0].id;
-    const saved = await store.saveConnection(principal, {provider:'copilot', connection:'direct', githubToken:token, login:state.login, model}, current?.version ?? null);
+    await beforeSave?.();
+    const saved = await store.saveConnection(principal, {provider:'copilot', connection:'direct', githubToken:token, login:state.login, model}, current?.version ?? null,{writeGuard,commitStatements});
     await remember(principal, saved.version, state);
     return {configured:true, connected:true, ...state, ...selected(state.models, model), modelSource:'github-copilot', cacheState:'fresh', stale:false};
   }

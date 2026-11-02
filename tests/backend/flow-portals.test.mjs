@@ -10,15 +10,17 @@ import {createFlowDataContext,runFlowTool} from '../../backend/flow-tools.js';
 import {handleFlow} from '../../backend/flow-service.js';
 import {getPortalFeaturePolicy} from '../../backend/portal-features.js';
 import {handlePlatformFlow} from '../../backend/flow-control.js';
+import {createHash} from 'node:crypto';
+const testPlatformToken='b'.repeat(64);
 import {flowStorageScope} from '../../backend/flow-scope.js';
 const origin='https://portal-flow.example.test';
-const admin={role:'admin',accountRole:'owner',tenantId:'tenant-a',userId:'person-a'},shop={role:'store',accountRole:'owner',tenantId:'tenant-a',storeId:'store-a',userId:'person-a'},platform={role:'platform',accountRole:'owner',userId:'person-a'};
+const admin={role:'admin',accountRole:'owner',tenantId:'tenant-a',userId:'person-a'},shop={role:'store',accountRole:'owner',tenantId:'tenant-a',storeId:'store-a',userId:'person-a'},platform={role:'platform',accountRole:'owner',userId:'platform-person'};
 class D1 {
   constructor(){this.sql=new DatabaseSync(':memory:');const directory=new URL('../../backend/migrations/',import.meta.url);for(const name of readdirSync(directory).filter(n=>n.endsWith('.sql')).sort())this.sql.exec(readFileSync(new URL(name,directory),'utf8'));}
   prepare(sql){const make=(args=[])=>({bind:(...v)=>make(v),first:async()=>this.sql.prepare(sql).get(...args)||null,all:async()=>({results:this.sql.prepare(sql).all(...args)}),run:async()=>({success:true,meta:this.sql.prepare(sql).run(...args)}),sync:()=>{const stmt=this.sql.prepare(sql);return stmt.columns().length?{results:stmt.all(...args),meta:{changes:0}}:{results:[],meta:stmt.run(...args)};}});return make();}
   async batch(statements){this.sql.exec('BEGIN');try{const result=statements.map(s=>s.sync());this.sql.exec('COMMIT');return result;}catch(error){this.sql.exec('ROLLBACK');throw error;}}
 }
-function request(route,body){return new Request(origin+route,{headers:{Origin:origin,'Content-Type':'application/json'},...(body===undefined?{}:{method:'POST',body:JSON.stringify(body)})});}
+function request(route,body){return new Request(origin+route,{headers:{Origin:origin,'Content-Type':'application/json',Cookie:'__Host-kuraflow_account='+testPlatformToken},...(body===undefined?{}:{method:'POST',body:JSON.stringify(body)})});}
 async function fixture(){
   const DB=new D1(),model=new KitchenModel();model.storage=null;model.save=()=>{};
   Object.assign(model.state,{stores:[{id:'store-a',name:'Our shop',address:'Our address',accessCode:'PRIVATE-CODE',contact:'PRIVATE-CONTACT'},{id:'store-b',name:'FOREIGN-STORE',address:'Foreign'}],products:[],orders:[],documents:[],inventory:{},prices:{},quoteMeta:{},unitQuotes:{},quotePlans:[]});
@@ -31,8 +33,9 @@ async function fixture(){
   await seedTenant(DB,{tenantId:'tenant-a',state:model.state});await seedTenant(DB,{tenantId:'tenant-b',state:{...model.state,orders:[],products:[],stores:[]}});
   for(const id of ['tenant-a','tenant-b'])await DB.prepare('INSERT INTO organizations(tenant_id,code,created_at) VALUES(?,?,1)').bind(id,'PRIVATE-ORG-'+id).run();
   for(const p of [admin,shop,platform]){const id=p.role+'-person';await DB.prepare("INSERT INTO staff_accounts(id,login_id,tenant_id,store_id,role,account_role,name,contact,status,password_hash,created_at) VALUES(?,?,?,?,?,'owner',?,'PRIVATE-CONTACT','active','PRIVATE-HASH',1)").bind(id,'PRIVATE-LOGIN-'+id,p.tenantId||null,p.storeId||null,p.role,p.role+' name').run();}
+  await DB.prepare('INSERT INTO account_sessions(hash,account_id,expires,version) VALUES(?,?,?,0)').bind(createHash('sha256').update(testPlatformToken).digest('hex'),'platform-person',Math.floor(Date.now()/1000)+3600).run();
   const env={DB,PUBLIC_ORIGIN:origin,STORE_CODE_KEY:'7'.repeat(64)},store=createFlowStore(env);
-  const provider={async status(p){const saved=await store.getConnection(p);return{provider:'copilot',configured:!!saved,connected:!!saved,models:saved?[{id:'model-a',name:'Model A'}]:[],model:'model-a'};},async loginToken(p,token){const saved=await store.getConnection(p);await store.saveConnection(p,{githubToken:token,model:'model-a'},saved?.version??null);return this.status(p);}};
+  const provider={async status(p){const saved=await store.getConnection(p);return{provider:'copilot',configured:!!saved,connected:!!saved,models:saved?[{id:'model-a',name:'Model A'}]:[],model:'model-a'};},async loginToken(p,token,options={}){const saved=await store.getConnection(p);await options.beforeSave?.();await store.saveConnection(p,{githubToken:token,model:'model-a'},saved?.version??null,options);return this.status(p);}};
   const config=req=>handlePlatformFlow(req,env,{}, {identity:async()=>platform,store,provider});
   return{env,store,provider,config,product,hidden};
 }
@@ -51,7 +54,7 @@ test('six portal flags are independent, scoped and atomically versioned, with co
   await h.config(request('/api/platform/flow/connection',{tenantId:'tenant-a',token:'manager-token'}));
   const matrix={admin:{flowEnabled:false,multilingualEnabled:true,notificationsEnabled:false},store:{flowEnabled:true,multilingualEnabled:false,notificationsEnabled:true}};
   const save=()=>h.config(request('/api/platform/flow',{tenantId:'tenant-a',version:0,enabled:false,model:'model-a',portals:matrix}));const results=await Promise.all([save(),save()]);assert.deepEqual(results.map(r=>r.status).sort(),[200,409]);
-  assert.deepEqual(await getPortalFeaturePolicy(h.env,admin),{...matrix.admin,version:1});assert.deepEqual(await getPortalFeaturePolicy(h.env,shop),{...matrix.store,version:1});
+  assert.deepEqual(await getPortalFeaturePolicy(h.env,admin),{...matrix.admin,dispatchEnabled:false,version:1});assert.deepEqual(await getPortalFeaturePolicy(h.env,shop),{...matrix.store,version:1});
   assert.equal((await getPortalFeaturePolicy(h.env,{...shop,tenantId:'tenant-b'})).flowEnabled,false);
   const bad=await h.config(request('/api/platform/flow',{tenantId:'tenant-a',version:1,enabled:true,portals:matrix}));assert.equal(bad.status,400);
   await assert.rejects(getPortalFeaturePolicy(h.env,{...platform,tenantId:'tenant-a'}),{status:403});
@@ -88,4 +91,27 @@ test('store and platform requests stream permitted tools but reject every confir
     assert.equal((await handle(request('/api/flow/actions/'+crypto.randomUUID()+'/confirm',{}))).status,403);
     const response=await handle(request('/api/flow/chat',{message:'汇总',requestId:crypto.randomUUID()}));assert.equal(response.status,200);const events=(await response.text()).trim().split('\n').map(JSON.parse);assert.ok(events.some(e=>e.type==='done'));assert.ok(!events.some(e=>e.type==='mutation'||e.type==='proposal'));
   }
+});
+
+test('dispatch defaults off, independently enables with the shared model, and legacy saves preserve it',async()=>{
+  const h=await fixture();assert.equal((await getPortalFeaturePolicy(h.env,admin)).dispatchEnabled,false);
+  const matrix={admin:{flowEnabled:false,dispatchEnabled:true,multilingualEnabled:true,notificationsEnabled:true},store:{flowEnabled:false,multilingualEnabled:false,notificationsEnabled:true}};
+  const body={tenantId:'tenant-a',version:0,enabled:false,model:'model-a',portals:matrix};
+  assert.equal((await h.config(request('/api/platform/flow',body))).status,409,'enabling requires an existing model connection');
+  await h.config(request('/api/platform/flow/connection',{tenantId:'tenant-a',token:'manager-token'}));
+  assert.equal((await h.config(request('/api/platform/flow',body))).status,200);
+  assert.equal((await getPortalFeaturePolicy(h.env,admin)).dispatchEnabled,true);assert.equal((await getPortalFeaturePolicy(h.env,admin)).flowEnabled,false);
+  const handle=req=>handleFlow(req,h.env,{}, {identity:async()=>admin,store:h.store,provider:h.provider});
+  const status=await (await handle(request('/api/flow/dispatch/status'))).json();assert.equal(status.available,true);assert.equal(status.model,'model-a');assert.equal((await (await handle(request('/api/flow/status'))).json()).enabled,false);
+  const file={id:crypto.randomUUID(),name:'dispatch.txt',kind:'text',bytes:10,parts:[{label:'page 1',text:'product 1'}]};
+  assert.equal((await handle(request('/api/flow/dispatch/attachments',file))).status,200);assert.equal((await handle(request('/api/flow/attachments',{...file,id:crypto.randomUUID()}))).status,403);
+  const legacy=structuredClone(matrix);delete legacy.admin.dispatchEnabled;
+  assert.equal((await h.config(request('/api/platform/flow',{...body,version:1,portals:legacy,model:null}))).status,200);assert.equal((await getPortalFeaturePolicy(h.env,admin)).dispatchEnabled,true);
+  h.provider.status=async()=>{throw Error('provider unavailable');};
+  const disabled=await h.config(request('/api/platform/flow',{...body,version:2,portals:{...matrix,admin:{...matrix.admin,dispatchEnabled:false}},model:null}));assert.equal(disabled.status,200);
+  assert.equal((await getPortalFeaturePolicy(h.env,admin)).dispatchEnabled,false);assert.equal((await h.store.getConnection(admin)).data.githubToken,'manager-token');
+  for(const route of ['/recognize','/confirm','/attachments'])assert.equal((await handle(request('/api/flow/dispatch'+route,{}))).status,403);
+  assert.equal((await handle(request('/api/flow/dispatch/attachments/'+file.id))).status,403);
+  assert.equal((await getPortalFeaturePolicy(h.env,{...admin,tenantId:'tenant-b'})).dispatchEnabled,false);
+  assert.equal((await h.config(request('/api/platform/flow',{...body,version:1}))).status,409,'stale feature form cannot re-enable dispatch');
 });

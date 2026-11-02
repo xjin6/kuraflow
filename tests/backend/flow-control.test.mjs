@@ -6,6 +6,8 @@ import {handlePlatformFlow,getFlowPolicy,getUIFeatures} from '../../backend/flow
 import {createFlowStore} from '../../backend/flow-store.js';
 import worker from '../../backend/worker.js';
 import {hashToken} from '../../backend/auth.js';
+import {createHash} from 'node:crypto';
+const testPlatformToken='a'.repeat(64);
 
 const ORIGIN='https://flow.example.test',platform={role:'platform',accountRole:'owner',userId:'platform-owner',displayName:'Platform Owner'};
 const migrationDir=new URL('../../backend/migrations/',import.meta.url);
@@ -26,20 +28,23 @@ class D1 {
   async batch(statements) {this.sqlite.exec('BEGIN');try{const result=statements.map(stmt=>stmt.sync());this.sqlite.exec('COMMIT');return result;}catch(error){this.sqlite.exec('ROLLBACK');throw error;}}
   get(sql,...args){return this.sqlite.prepare(sql).get(...args);}
 }
-function request(route='',body,headers={}) {return new Request(ORIGIN+'/api/platform/flow'+route,{...(body===undefined?{}:{method:'POST',body:JSON.stringify(body)}),headers:{Origin:ORIGIN,'Content-Type':'application/json',...headers}});}
+function request(route='',body,headers={}) {return new Request(ORIGIN+'/api/platform/flow'+route,{...(body===undefined?{}:{method:'POST',body:JSON.stringify(body)}),headers:{Origin:ORIGIN,'Content-Type':'application/json',Cookie:'__Host-kuraflow_account='+testPlatformToken,...headers}});}
 const target=tenantId=>({role:'admin',accountRole:'owner',tenantId,userId:platform.userId});
 function harness(options={}) {
   const env={PUBLIC_ORIGIN:ORIGIN,DB:new D1(),STORE_CODE_KEY:'6'.repeat(64),...options.env},store=createFlowStore(env),calls={status:[],token:[]};
+  env.DB.sqlite.prepare("INSERT INTO staff_accounts(id,login_id,role,account_role,name,contact,status,created_at) VALUES('platform-owner','platform-owner','platform','owner','Platform Owner','','active',1)").run();
+  env.DB.sqlite.prepare('INSERT INTO account_sessions(hash,account_id,expires,version) VALUES(?,?,?,0)').run(createHash('sha256').update(testPlatformToken).digest('hex'),'platform-owner',Math.floor(Date.now()/1000)+3600);
   const provider={
     async status(p,opts={}) {
       calls.status.push({principal:p,options:opts});const saved=await store.getConnection(p);
       return {provider:'copilot',configured:Boolean(saved),connected:Boolean(saved),model:saved?.data.model,models:saved?[{id:'model-a',name:'Model A'},{id:'model-b',name:'Model B'}]:[],cacheState:'fresh',fetchedAt:'2026-10-19T00:00:00Z',githubToken:'never-public',login:'never-public',runtime:{token:'never-public'}};
     },
-    async loginToken(p,token) {
+    async loginToken(p,token,options={}) {
       calls.token.push({principal:p});
       if(token==='invalid')throw Object.assign(new Error('GitHub Token 无效。'),{status:401});
       const saved=await store.getConnection(p);
-      await store.saveConnection(p,{githubToken:token,model:saved?.data.model||'model-a'},saved?.version??null);
+      await options.beforeSave?.();
+      await store.saveConnection(p,{githubToken:token,model:saved?.data.model||'model-a'},saved?.version??null,options);
       return this.status(p);
     },
     ...options.provider,
@@ -155,7 +160,7 @@ test('multilingual defaults off, uses the shared version, and remains independen
   const saved=await response.json();assert.equal(saved.version,2);assert.deepEqual(saved.multilingual,{enabled:true});assert.deepEqual(saved.flow,{enabled:false,model:null});
   assert.equal((await getUIFeatures(h.env,{role:'admin',tenantId:'tenant-a',userId:'admin-a'})).multilingualEnabled,true);
   assert.equal((await getUIFeatures(h.env,{role:'store',tenantId:'tenant-a',storeId:'store-a',userId:'store-a'})).multilingualEnabled,true);
-  assert.deepEqual(await getUIFeatures(h.env,{role:'admin',tenantId:'tenant-b',userId:'admin-b'}),{flowEnabled:false,multilingualEnabled:false,notificationsEnabled:true,version:1});
+  assert.deepEqual(await getUIFeatures(h.env,{role:'admin',tenantId:'tenant-b',userId:'admin-b'}),{dispatchEnabled:false,flowEnabled:false,multilingualEnabled:false,notificationsEnabled:true,version:1});
   assert.equal(h.env.DB.get("SELECT count(*) AS total FROM account_audit WHERE action='ui.multilingual.enable'").total,1);
   // Repeatable migration never resets configured tenants.
   h.env.DB.sqlite.exec(readFileSync(new URL('0014_multilingual.sql',migrationDir),'utf8'));
@@ -191,6 +196,7 @@ test('UI feature HTTP endpoint requires a valid session and ignores attempts to 
   }
   db.sqlite.prepare('INSERT INTO tenant_ui_features(tenant_id,multilingual_enabled,updated_at) VALUES(?,1,?)').run('tenant-a',new Date().toISOString());
   async function account(role,tenantId=null,storeId=null){
+    if(role==='platform')return '__Host-kuraflow_account='+testPlatformToken;
     const id=crypto.randomUUID(),token=crypto.randomUUID().replaceAll('-','')+crypto.randomUUID().replaceAll('-','');
     db.sqlite.prepare("INSERT INTO staff_accounts(id,login_id,tenant_id,store_id,role,account_role,name,contact,status,created_at) VALUES(?,?,?,?,?,'owner','Name','','active',?)").run(id,id,tenantId,storeId,role,stamp);
     db.sqlite.prepare('INSERT INTO account_sessions(hash,account_id,expires,version) VALUES(?,?,?,0)').run(await hashToken(token),id,stamp+3600);
@@ -199,7 +205,7 @@ test('UI feature HTTP endpoint requires a valid session and ignores attempts to 
   const admin=await account('admin','tenant-a'),store=await account('store','tenant-a','store-a'),other=await account('admin','tenant-b'),platformCookie=await account('platform');
   const call=(cookie='',query='')=>worker.fetch(new Request(ORIGIN+'/api/ui-features'+query,{headers:{Cookie:cookie}}),h.env,{});
   assert.equal((await call()).status,401);
-  for(const cookie of [admin,store]){const result=await call(cookie,'?tenant=tenant-b');assert.equal(result.status,200);assert.deepEqual(await result.json(),{flowEnabled:false,multilingualEnabled:true,notificationsEnabled:true,version:1});}
-  assert.deepEqual(await (await call(other,'?tenant=tenant-a')).json(),{flowEnabled:false,multilingualEnabled:false,notificationsEnabled:true,version:1});
+  for(const cookie of [admin,store]){const result=await call(cookie,'?tenant=tenant-b');assert.equal(result.status,200);assert.deepEqual(await result.json(),{...(cookie===admin?{dispatchEnabled:false}:{}),flowEnabled:false,multilingualEnabled:true,notificationsEnabled:true,version:1});}
+  assert.deepEqual(await (await call(other,'?tenant=tenant-a')).json(),{dispatchEnabled:false,flowEnabled:false,multilingualEnabled:false,notificationsEnabled:true,version:1});
   assert.deepEqual(await (await call(platformCookie)).json(),{flowEnabled:false,multilingualEnabled:true,notificationsEnabled:true,version:1});
 });

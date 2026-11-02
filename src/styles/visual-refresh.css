@@ -46,7 +46,10 @@ body { color:var(--ui-text); background:var(--bg); font-family:-apple-system,Bli
 .topbar .icon-button { width:30px; height:30px; color:#7b8596; }
 .notification-dot { background:#a4b0d2; border-color:white; }
 .page-content { max-width:1480px; padding:24px 28px; }
-.page-heading { margin-bottom:22px; gap:18px; }
+.page-heading { --ui-heading-row-height:42px; min-height:var(--ui-heading-row-height); margin-bottom:22px; gap:18px; }
+/* Titles keep one shared row even when a page has no actions or tabs. */
+.page-heading > .heading-copy { display:flex; flex-direction:column; justify-content:center; min-height:var(--ui-heading-row-height); }
+.page-heading > .management-heading-main, .page-heading > .heading-actions { min-height:var(--ui-heading-row-height); }
 .heading-copy h1, .management-heading h1, .order-detail-title h1 { margin:0; color:var(--ui-text); font-size:23px; font-weight:600; line-height:34px; letter-spacing:-.025em; }
 .page-heading .eyebrow, .cloud-entry .eyebrow, .store-login-shell .eyebrow { display:none; }
 .heading-actions { display:flex; align-items:center; gap:8px; }
@@ -310,7 +313,7 @@ table th, .stat-label, .stat-foot, .stat-foot strong, .stat-trend, .stat-value s
   .topbar .search-box { display:none; }
   .page-content { padding:20px 16px; }
   .heading-copy h1, .management-heading h1 { font-size:21px; line-height:30px; }
-  .page-heading { gap:12px; margin-bottom:18px; }
+  .page-heading { --ui-heading-row-height:44px; gap:12px; margin-bottom:18px; }
   .overview-toolbar { gap:10px; margin-bottom:18px; }
   .overview-toolbar .btn { font-size:12px; padding-left:12px; padding-right:12px; }
   .date-control .ui-date { min-width:154px; }

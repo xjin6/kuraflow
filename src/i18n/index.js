@@ -3,8 +3,31 @@ export const LANGUAGES=Object.freeze([{code:'zh',label:'中文'},{code:'ja',labe
 const tags={zh:'zh-CN',ja:'ja-JP',en:'en-US',vi:'vi-VN'};
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let language='zh',enabled=true,scope='login',initialized=false,refreshPolicy=null;
-const units=new Map(),byKey=new Map(),textBindings=new Map();let serial=0;
-export function setI18nText(element,read,property='textContent'){if(!element)return '';let bindings=textBindings.get(element);if(!bindings){bindings=new Map();textBindings.set(element,bindings);}const value=read();bindings.set(property,{read,last:value});return element[property]=value;}
+const units=new Map(),byKey=new Map(),textBindings=new WeakMap(),liveTextBindings=new Map();let serial=0;
+let textBindingObserver=null;
+const observedBindingDocuments=new WeakSet();
+function syncTextBindingLiveness(records){
+ if(records.some(record=>[...record.removedNodes].some(node=>node.nodeType===1)))for(const element of liveTextBindings.keys())if(!element.isConnected&&element.nodeType!==9)liveTextBindings.delete(element);
+ const restore=element=>{const bindings=textBindings.get(element);if(bindings?.size)liveTextBindings.set(element,bindings);};
+ for(const record of records)for(const root of record.addedNodes){if(root.nodeType!==1||!root.isConnected)continue;restore(root);root.querySelectorAll('*').forEach(restore);}
+}
+function observeTextBindings(element){
+ const owner=element.nodeType===9?element:element.ownerDocument;
+ if(!owner||observedBindingDocuments.has(owner))return;
+ const Observer=owner.defaultView?.MutationObserver;
+ if(!Observer)return;
+ textBindingObserver||=new Observer(syncTextBindingLiveness);
+ textBindingObserver.observe(owner,{childList:true,subtree:true});observedBindingDocuments.add(owner);
+}
+export function setI18nText(element,read,property='textContent'){
+ if(!element)return '';observeTextBindings(element);
+ let bindings=textBindings.get(element);if(!bindings){bindings=new Map();textBindings.set(element,bindings);}
+ const value=read();bindings.set(property,{read,last:value});
+ // Detached cached nodes retain their metadata weakly, and rejoin the live
+ // language-update index when inserted. Removed DOM is not retained by readers.
+ if(element.isConnected||element.nodeType===9)liveTextBindings.set(element,bindings);
+ return element[property]=value;
+}
 const normalize=value=>LANGUAGES.some(row=>row.code===value)?value:'zh';
 export const getLanguage=()=>language;
 export const getLocale=()=>tags[language];
@@ -32,7 +55,9 @@ export function translatedError(message){
  return input;
 }
 export function applyTranslations(root=document){
- for(const [element,bindings]of textBindings){if(!element.isConnected&&element!==document){textBindings.delete(element);continue;}for(const [property,binding]of bindings){if(element[property]!==binding.last){bindings.delete(property);continue;}binding.last=binding.read();element[property]=binding.last;}}
+ // Include nodes inserted in this same turn before MutationObserver delivery.
+ if(textBindingObserver)syncTextBindingLiveness(textBindingObserver.takeRecords());
+ for(const [element,bindings]of liveTextBindings){if(!element.isConnected&&element!==document){liveTextBindings.delete(element);continue;}for(const [property,binding]of bindings){if(element[property]!==binding.last){bindings.delete(property);continue;}binding.last=binding.read();element[property]=binding.last;}if(!bindings.size){liveTextBindings.delete(element);textBindings.delete(element);}}
  const walker=document.createTreeWalker(root,128);while(walker.nextNode()){
   const start=walker.currentNode;if(!/^kf-i18n:\d+$/.test(start.nodeValue))continue;
   const id=start.nodeValue.slice(8),unit=units.get(id);if(!unit)continue;let end=start.nextSibling;

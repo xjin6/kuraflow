@@ -45,7 +45,8 @@ export async function createOrderPDF(record,{fontBytes,serifFontBytes,sealBytes,
     try {seal=sealData[0]===137?await doc.embedPng(sealData):await doc.embedJpg(sealData);}
     catch {throw new Error('公章文件无法读取，请使用 PNG 或 JPEG 图片。');}
   }
-  doc.setTitle(`${clean(record.store.name)} - ${clean(record.id)} - 納品書`);
+  const documentLabel=record.documentGroup==='beverages'?'飲料':record.documentGroup==='other'?'その他商品':'';
+  doc.setTitle(`${clean(record.store.name)} - ${clean(record.id)} - 納品書${documentLabel?' - '+documentLabel:''}`);
   doc.setAuthor(clean(record.issuer.name));doc.setCreator('KuraFlow');
   doc.setSubject(`注文番号 ${clean(record.aggregation?.orderIds?.join(', ') || record.id)} / 配送日 ${clean(record.order.deliveryDate)}`);
   let page;
@@ -71,7 +72,9 @@ export async function createOrderPDF(record,{fontBytes,serifFontBytes,sealBytes,
   const allInclusive=record.lines.length>0&&record.lines.every(row=>row.taxBasis==='inclusive'&&known(row.tax));
   const hasInclusive=record.lines.some(row=>row.taxBasis==='inclusive'&&known(row.tax));
   if(!known(record.gross)) {
-    totals.push([record.unpriced?'確認済み小計':'小計',record.amount],['消費税',null],['税込合計',null]);
+    totals.push([record.unpriced?'確認済み小計':'小計',record.amount]);
+    for(const group of record.taxGroups)totals.push([`消費税（${number(group.rate*100)}%・確認済）`,group.tax]);
+    totals.push(['消費税合計',null],['税込合計',null]);
   } else {
     totals.push([allInclusive?'小計（税込）':'小計',allInclusive?record.gross:record.net]);
     for(const group of record.taxGroups)totals.push([`${allInclusive?'内消費税':'消費税'}（${number(group.rate*100)}%）`,group.tax]);
@@ -108,7 +111,7 @@ export async function createOrderPDF(record,{fontBytes,serifFontBytes,sealBytes,
   const nameFor=line=>{
     const name=clean(line.name),spec=clean(line.spec);
     const full=spec&&!name.replaceAll(' ','').includes(spec.replaceAll(' ',''))?name+' '+spec:name;
-    return full+(line.taxBasis==='inclusive'&&known(line.tax)?'（税込）':'');
+    return full+(line.taxBasis==='inclusive'&&known(line.tax)?'（税込）':'')+(known(line.price)&&!known(line.tax)?'（税区分未確認）':'');
   };
   // Every row is wrapped before pagination; even a single oversized name can
   // continue without repeating its quantity/amount or dropping any text.
@@ -132,6 +135,7 @@ export async function createOrderPDF(record,{fontBytes,serifFontBytes,sealBytes,
     page=doc.addPage(PAGE);
     text('発行日：'+clean(issuedDate).replaceAll('-','/'),540.84,76.86,13.12,'center');
     if(record.aggregation?.kind==='store-day')text('納品日：'+clean(record.aggregation.day).replaceAll('-','/')+' / '+record.aggregation.count+'件合算',217.44,76.86,10,'center');
+    else if(documentLabel)text('区分：'+documentLabel,217.44,76.86,10,'center');
     recipientRows.forEach((row,i)=>text(row,217.44,102.5+i*21,18,'center',sans));
     rectangle(423.96,90.12,233.76,28.8,TITLE);rule(423.36,118.56,657.72,118.56,.72);
     text('納品書',540.72,116.32,13.12,'center',sans,true);

@@ -2,11 +2,12 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {build} from 'esbuild';
 import {JSDOM} from 'jsdom';
+import {readFile} from 'node:fs/promises';
 import {projectRoot} from '../../scripts/lib/project-paths.mjs';
 import ja from '../../src/i18n/locales/ja.js';
 import en from '../../src/i18n/locales/en.js';
 import vi from '../../src/i18n/locales/vi.js';
-const bundle=(await build({stdin:{contents:"export * from './src/i18n/index.js'",resolveDir:projectRoot},bundle:true,write:false,format:'iife',globalName:'I18N',logLevel:'silent'})).outputFiles[0].text;
+const bundle=(await build({stdin:{contents:"export * from './src/i18n/index.js'",resolveDir:projectRoot},bundle:true,write:false,format:'iife',globalName:'I18N',logLevel:'silent',plugins:[{name:'test-binding-lifetime',setup(builder){builder.onLoad({filter:/\/src\/i18n\/index\.js$/},async args=>({contents:await readFile(args.path,'utf8')+'\nexport const inspectLiveBindingCount=()=>liveTextBindings.size;\n',loader:'js'}));}}]})).outputFiles[0].text;
 function fixture(t){const dom=new JSDOM('<main></main>',{url:'http://localhost:8787',runScripts:'outside-only',pretendToBeVisual:true});t.after(()=>dom.window.close());dom.window.eval(bundle);dom.window.I18N.configureLanguage({portal:'kitchen',tenantId:'test',userId:'one',multilingualEnabled:true});return {window:dom.window,document:dom.window.document,api:dom.window.I18N};}
 test('all three catalogs cover the same keys and retain message placeholders',()=>{const keys=Object.keys(ja).sort();for(const catalog of [en,vi])assert.deepEqual(Object.keys(catalog).sort(),keys);for(const catalog of [ja,en,vi])for(const [key,value]of Object.entries(catalog)){assert.equal(typeof value,'string');assert.ok(value);assert.deepEqual([...key.matchAll(/\{\d+\}/g)].map(m=>m[0]).sort(),[...value.matchAll(/\{\d+\}/g)].map(m=>m[0]).sort(),key);}});
 test('language switch updates only marked UI and preserves customer text, input drafts and focus',t=>{const {document,api}=fixture(t);document.querySelector('main').innerHTML=`<h1>${api.tx('商品管理')}</h1><p id="user">商品管理</p><input id="draft" value="待办事项"><button ${api.ta('title','新增商品')}>${api.tx('新增商品')}</button>`;const input=document.querySelector('#draft');input.value='商品管理 <客户原文>';input.focus();input.setSelectionRange(2,4);for(const lang of ['ja','en','vi','zh']){api.setLanguage(lang);assert.equal(document.querySelector('#user').textContent,'商品管理');assert.equal(input.value,'商品管理 <客户原文>');assert.equal(document.activeElement,input);assert.equal(input.selectionStart,2);assert.equal(document.querySelector('h1').textContent,lang==='zh'?'商品管理':({ja,en,vi}[lang]['商品管理']));assert.equal(document.querySelector('button').title,lang==='zh'?'新增商品':({ja,en,vi}[lang]['新增商品']));}});
@@ -15,3 +16,17 @@ test('platform feature disable switches to Chinese and blocks selecting another 
 test('icon-only language trigger opens the ordered language menu and marks the selected locale',t=>{const {window,document,api}=fixture(t);document.querySelector('main').innerHTML=api.languagePicker();const trigger=document.querySelector('[data-language-trigger]'),menu=document.querySelector('[data-language-menu]');assert.equal(trigger.textContent.trim(),'');assert.equal(menu.hidden,true);trigger.click();assert.equal(menu.hidden,false);assert.equal(trigger.getAttribute('aria-expanded'),'true');const options=[...menu.querySelectorAll('[data-language-value]')];assert.deepEqual(options.map(row=>row.dataset.languageValue),['zh','ja','en','vi']);options[2].click();assert.equal(api.getLanguage(),'en');assert.equal(menu.hidden,true);assert.equal(options[2].getAttribute('aria-checked'),'true');window.document.body.click();assert.equal(menu.hidden,true);});
 test('clearing a bound validation error prevents it from reappearing after a language switch',t=>{const {document,api}=fixture(t);const node=document.createElement('p');document.body.append(node);api.setI18nText(node,()=>api.t('请输入待办事项。'));node.textContent='';api.setLanguage('en');assert.equal(node.textContent,'');});
 test('system-label parameters change language while equally named customer data stays original',t=>{const {document,api}=fixture(t);document.querySelector('main').innerHTML=`<p id="system">${api.tx('密码{0}',[api.mp('已设置')])}</p><p id="customer">${api.tx('密码{0}',['已设置'])}</p>`;api.setLanguage('en');assert.ok(document.querySelector('#system').textContent.includes(en['已设置']));assert.ok(document.querySelector('#customer').textContent.includes('已设置'));api.setLanguage('vi');assert.ok(document.querySelector('#system').textContent.includes(vi['已设置']));});
+test('replaced bound elements leave the live registry without requiring a language switch',async t=>{
+ const {document,api}=fixture(t),root=document.querySelector('main');
+ for(let i=0;i<500;i++){const span=document.createElement('span');root.replaceChildren(span);api.setI18nText(span,()=>api.t('商品管理'));}
+ await Promise.resolve();assert.equal(api.inspectLiveBindingCount(),1);assert.equal(api.getLanguage(),'zh');
+ api.setLanguage('en');assert.equal(root.textContent,en['商品管理']);root.replaceChildren();await Promise.resolve();assert.equal(api.inspectLiveBindingCount(),0);
+});
+test('cached detached bindings and bindings created before insertion recover on reattachment',async t=>{
+ const {document,api}=fixture(t),root=document.querySelector('main'),container=document.createElement('section'),label=document.createElement('span'),input=document.createElement('input');
+ input.value='用户草稿';container.append(label,input);api.setI18nText(label,()=>api.t('商品管理'));assert.equal(api.inspectLiveBindingCount(),0);
+ root.append(container);api.setLanguage('en');assert.equal(label.textContent,en['商品管理']);assert.equal(api.inspectLiveBindingCount(),1);
+ container.remove();root.append(container);api.setLanguage('vi');assert.equal(label.textContent,vi['商品管理']);assert.equal(input.value,'用户草稿');assert.equal(api.inspectLiveBindingCount(),1);
+ container.remove();await Promise.resolve();assert.equal(api.inspectLiveBindingCount(),0);api.setLanguage('vi');assert.equal(input.value,'用户草稿');
+ root.append(container);api.setLanguage('ja');assert.equal(label.textContent,ja['商品管理']);assert.equal(input.value,'用户草稿');assert.equal(api.inspectLiveBindingCount(),1);
+});

@@ -72,6 +72,8 @@ test('unlimited inventory is explicit, survives ordering, respects store allocat
  await assert.rejects(h.command('submitOrder',['s1',{p1:4},tokyoToday(),''],h.store),/库存/);
  await h.command('submitOrder',['s2',{p1:100},tokyoToday(),''],{...h.store,storeId:'s2'});assert.equal((await h.read()).inventory.p1,20);assert.equal((await h.read()).products[0].stockUnlimited,true);
  await assert.rejects(h.command('setWarehouseUnitStock',['p1','袋',1]),/不能少于/);assert.equal((await h.read()).products[0].stockUnlimited,true);
+ for(const value of [null,'','  '])await assert.rejects(h.command('setWarehouseUnitStock',['p1','袋',value]),/当前盘点总量/);
+ await assert.rejects(h.command('setStock',['p1',null]),/当前盘点总量/);assert.equal((await h.read()).products[0].stockUnlimited,true);
  await h.command('setWarehouseUnitStock',['p1','袋',120]);assert.equal((await h.read()).products[0].stockUnlimited,false);assert.equal((await h.read()).inventory.p1,20);
 });
 

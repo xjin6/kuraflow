@@ -90,7 +90,7 @@ export function createUIMotion(root) {
     seen.add(element);
     animate(element, [{ opacity: 0 }, { opacity: 1 }], { duration: 160 });
   }
-  new MutationObserver(records => {
+  const popupObserver=new MutationObserver(records => {
     for (const record of records) {
       if (record.type === 'attributes') {
         if (record.target.matches('.order-context-bar') && !record.target.hidden) reveal(record.target);
@@ -101,7 +101,13 @@ export function createUIMotion(root) {
         node.querySelectorAll(popupSelector).forEach(reveal);
       }
     }
-  }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['hidden'] });
+  });
+  function observePopups() {
+    const body=document.body;
+    if(body)popupObserver.observe(body,{subtree:true,childList:true,attributes:true,attributeFilter:['hidden']});
+  }
+  if(document.body)observePopups();
+  else document.addEventListener('DOMContentLoaded',observePopups,{once:true});
 
   function scheduleLayout() {
     if (resizeFrame) return;

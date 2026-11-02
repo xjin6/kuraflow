@@ -1,0 +1,9 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {build} from 'esbuild';import {JSDOM} from 'jsdom';
+const bundle=(await build({stdin:{contents:"export {createPricingUI} from './src/features/catalogue/pricing-ui.js'; export {setLanguage} from './src/i18n/index.js';",resolveDir:process.cwd()},bundle:true,write:false,format:'iife',globalName:'PricingReview',logLevel:'silent'})).outputFiles[0].text;
+test('pricing save actions and tax options translate without changing entered prices or business enums',async t=>{
+ const dom=new JSDOM('<div id="overlay"></div>',{url:'https://pricing-review.test',runScripts:'outside-only'});t.after(()=>dom.window.close());const w=dom.window,d=w.document;w.eval(bundle);w.PricingReview.setLanguage('en',{persist:false});
+ const api=w.PricingReview.createPricingUI({model:{getProduct:()=>({id:'p1',name:'用户商品',unit:'袋'}),getQuotePlan:()=>({id:'plan1',name:'用户方案',version:1}),getQuotePlanPrice:()=>({price:100,taxBasis:'inclusive',taxRate:.08}),getStores:()=>[]},ui:{role:'admin'},escape:String,icon:()=>'',button:(label,action)=>`<button type="button" data-action="${action}">${label}</button>`,money:String,modal:(title,body,footer,id)=>d.querySelector('#overlay').innerHTML=`<h2>${title}</h2><form id="${id}">${body}${footer}</form>`});
+ await api.handleAction('edit-plan-price',{dataset:{id:'p1',plan:'plan1',unit:'袋'}});const form=d.querySelector('form');assert.equal(form.querySelector('[type=submit]').textContent,'Save unit price');
+ assert.ok([...form.elements.taxBasis.options].every(option=>!/[\u3400-\u9fff]/.test(option.textContent)));assert.equal(form.elements.taxBasis.value,'inclusive');
+ form.elements.price.value='123.45';w.PricingReview.setLanguage('ja',{persist:false});assert.equal(form.elements.price.value,'123.45');assert.equal(form.elements.taxBasis.value,'inclusive');assert.match(form.querySelector('[type=submit]').textContent,/保存/);assert.match(d.body.textContent,/用户商品/);
+});

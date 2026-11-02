@@ -1,6 +1,6 @@
 import {handleFlow} from './flow-service.js';
 import {handlePlatformFlow,getUIFeatures} from './flow-control.js';
-import {handleAccounts,getIdentity,getStoreMasterCode,ensureMaster} from './accounts.js';
+import {handleAccounts,getIdentity,getStoreMasterCode,ensureMaster,accountMutationGuard} from './accounts.js';
 import { getState, getOrderHistory, executeCommand, getPrivateMaterials } from './repository.js';
 import { getDocumentProfile, saveDocumentProfile } from './document-profile.js';
 import { listNotifications, markNotificationsRead } from './notifications.js';
@@ -42,16 +42,27 @@ async function uploadImage(request, env, principal) {
     : mime === 'image/jpeg' ? data[0] === 255 && data[1] === 216 && data[2] === 255
       : mime === 'image/webp' && new TextDecoder().decode(data.slice(0,4)) === 'RIFF' && new TextDecoder().decode(data.slice(8,12)) === 'WEBP';
   if (!signature || data.length < 16) fail('请上传有效的 JPEG、PNG 或 WebP 图片，压缩后最大 200 KB。');
-  const recent = await env.DB.prepare("SELECT COUNT(*) AS n FROM media_files WHERE tenant_id=? AND created_at>=?").bind(principal.tenantId, new Date(Date.now()-86400000).toISOString()).first();
+  const since=new Date(Date.now()-86400000).toISOString();
+  const recent = await env.DB.prepare("SELECT COUNT(*) AS n FROM media_files WHERE tenant_id=? AND created_at>=?").bind(principal.tenantId,since).first();
   if (recent.n >= 100) fail('今日上传数量已到上限，请明天再试。',429);
   const id = crypto.randomUUID(), key = principal.tenantId + '/' + id, stamp = new Date().toISOString();
-  await env.DB.batch([
+  const writeGuard=await accountMutationGuard(request,env,principal);
+  try { await env.DB.batch([
     env.DB.prepare('INSERT OR IGNORE INTO media_usage(tenant_id,bytes) VALUES (?,0)').bind(principal.tenantId),
-    env.DB.prepare('UPDATE media_usage SET bytes=bytes+? WHERE tenant_id=? AND bytes+?<=104857600').bind(data.length,principal.tenantId,data.length),
+    // Reserve bytes, a daily upload slot and the current session atomically.
+    // Concurrent uploads cannot all spend the same final available slot.
+    env.DB.prepare('UPDATE media_usage SET bytes=bytes+? WHERE tenant_id=? AND bytes+?<=104857600 AND (SELECT COUNT(*) FROM media_files WHERE tenant_id=? AND created_at>=?)<100 AND ('+writeGuard.sql+')').bind(data.length,principal.tenantId,data.length,principal.tenantId,since,...writeGuard.params),
     env.DB.prepare('INSERT INTO media_assertions(id,ok) VALUES (?,changes())').bind(id),
     env.DB.prepare('INSERT INTO media_files(id,tenant_id,object_key,mime,bytes,created_at) VALUES (?,?,?,?,?,?)').bind(id,principal.tenantId,key,mime,data.length,stamp),
     env.DB.prepare('DELETE FROM media_assertions WHERE id=?').bind(id),
-  ]);
+  ]); } catch(error) {
+    if(!/CHECK constraint/.test(String(error.message)))throw error;
+    const current=await getIdentity(request,env);
+    if(!current||['userId','version','role','accountRole','tenantId','storeId'].some(key=>current[key]!==principal[key]))fail('登录状态已变更，请重新登录。',401);
+    const count=await env.DB.prepare('SELECT COUNT(*) AS n FROM media_files WHERE tenant_id=? AND created_at>=?').bind(principal.tenantId,since).first();
+    if(count.n>=100)fail('今日上传数量已到上限，请明天再试。',429);
+    fail('图片存储空间已达上限，请联系管理员。',409);
+  }
   try { await env.MEDIA.put(key,data,{metadata:{mime}}); }
   catch(e) { await env.DB.batch([env.DB.prepare('DELETE FROM media_files WHERE id=? AND tenant_id=?').bind(id,principal.tenantId),env.DB.prepare('UPDATE media_usage SET bytes=bytes-? WHERE tenant_id=?').bind(data.length,principal.tenantId)]); throw e; }
   return json({id,url:'/api/images/'+id},201);
@@ -74,7 +85,7 @@ export default {
       if(avatarRoutes.has(path)){
         const avatarEnv=env.DB.withSession?{...env,DB:env.DB.withSession('first-primary')}:env;
         const actor=await getIdentity(request,avatarEnv);if(!actor)return json({error:'请先登录。'},401);
-        return await handleAvatars(request,avatarEnv,actor);
+        return await handleAvatars(request,avatarEnv,actor,{writeGuard:request.method==='POST'?await accountMutationGuard(request,avatarEnv,actor):undefined});
       }
       const accountResponse=await handleAccounts(request,env);if(accountResponse)return accountResponse;
       if (path.startsWith('/api/auth/')) return json({error:'请使用新的登录入口。'},410);
@@ -110,10 +121,11 @@ export default {
       }
       if (request.method !== 'POST') return json({error:'Not found'},404);
       mutationOrigin(request,env);
-      if (path === '/api/document-profile') return json(await saveDocumentProfile(env.DB,principal,await readJSON(request,8192)));
+      if (path === '/api/document-profile') return json(await saveDocumentProfile(env.DB,principal,await readJSON(request,8192),{writeGuard:await accountMutationGuard(request,env,principal)}));
       if (path === '/api/images') return await uploadImage(request,env,principal);
       if (path === '/api/commands') {
         const command = await readJSON(request);
+        if(command?.type==='createDispatchOrder')fail('请从开货纳品页面核对并保存。',403);
         const image = ['addProduct', 'addStore', 'updateStore'].includes(command?.type)
           ? command.args?.[command.type === 'updateStore' ? 1 : 0]?.image : null;
         if (image) {
@@ -122,11 +134,11 @@ export default {
           const own = await env.DB.prepare('SELECT id FROM media_files WHERE id=? AND tenant_id=?').bind(url.split('/').at(-1),principal.tenantId).first();
           if (!own) fail('无权使用该图片。',403);
         }
-        const result = await executeCommand(env.DB,principal,command);
+        const result = await executeCommand(env.DB,principal,command,{writeGuard:await accountMutationGuard(request,env,principal)});
         if (command.type === 'addStore') {
           // Provisioning is idempotent. Retrying the same command repairs an
           // interrupted code creation without making a second business store.
-          const master = await ensureMaster(env.DB,env,principal.tenantId,result.result.id);
+          const master = await ensureMaster(env.DB,env,principal.tenantId,result.result.id,{}, {includeCode:principal.accountRole==='owner',writeGuard:await accountMutationGuard(request,env,principal)});
           if(principal.accountRole==='owner') result.result = { ...result.result, accessCode:master.masterCode };
         }
         return json(result);
@@ -134,7 +146,7 @@ export default {
       if (path === '/api/admin/store-code') {
         if (principal.role !== 'admin') fail('仅管理员可管理门店识别码。',403);
         const body = await readJSON(request,4096);
-        return json(await getStoreMasterCode(env.DB,env,principal,body.storeId));
+        return json(await getStoreMasterCode(env.DB,env,principal,body.storeId,{writeGuard:await accountMutationGuard(request,env,principal)}));
       }
       return json({error:'Not found'},404);
     } catch(error) {

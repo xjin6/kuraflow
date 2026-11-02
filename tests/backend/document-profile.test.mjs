@@ -82,6 +82,22 @@ test('owner saves issuer without changing company, pricing, private materials or
   assert.equal(db.get('SELECT count(*) AS count FROM business_write_assertion').count, 0);
 });
 
+test('issuer save rechecks the supplied account guard inside the transaction', async () => {
+  const db = new D1();
+  db.sqlite.prepare("INSERT INTO staff_accounts(id,login_id,tenant_id,role,account_role,name,contact,status,created_at) VALUES('owner-a','test-owner','tenant-a','admin','owner','Test owner','','active',1)").run();
+  const writeGuard = { sql: "EXISTS(SELECT 1 FROM staff_accounts WHERE id=? AND version=? AND status='active')", params: ['owner-a', 0] };
+  const before = db.saved();
+  db.beforeBatch = () => db.sqlite.prepare("UPDATE staff_accounts SET version=version+1 WHERE id='owner-a'").run();
+  await assert.rejects(saveDocumentProfile(db, owner, { version: 0, issuer: validIssuer }, { writeGuard }), { status: 401, code: 'ACCOUNT_CHANGED' });
+  assert.deepEqual(db.saved(), before);
+  assert.equal(db.get("SELECT revision FROM tenants WHERE id='tenant-a'").revision, 0);
+  assert.equal(db.get('SELECT count(*) AS n FROM business_audit_log').n, 0);
+  assert.equal(db.get('SELECT count(*) AS n FROM business_write_assertion').n, 0);
+  db.beforeBatch = null;
+  await saveDocumentProfile(db, owner, { version: 0, issuer: validIssuer }, { writeGuard: { ...writeGuard, params: ['owner-a', 1] } });
+  assert.equal(db.get("SELECT revision FROM tenants WHERE id='tenant-a'").revision, 1);
+});
+
 test('issuer validates fields and never accepts arbitrary tenants, external seals or other tenant images', async () => {
   const db = new D1();
   for (const issuer of [

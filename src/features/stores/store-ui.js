@@ -67,9 +67,11 @@ export function createStoreUI(ctx) {
 
   function openForm(store = null) {
     if (store?.deletedAt) throw new Error('该门店已删除。');
-    draft = { storeId: store?.id || '', image: store?.image || '', sourceImage: null, crop: null, loading: false };
+    draft = { storeId: store?.id || '', image: store?.image || '', sourceImage: null, crop: null, loading: false,
+      allowBlankContact: Boolean(store) && !String(store.contact === '待录入' ? '' : store.contact || '').trim(),
+      allowBlankPhone: Boolean(store) && !String(store.phone || '').trim() };
     const address = addressValues(store || {});
-    modal((store ? tx("编辑门店") : (personalAccounts ? tx("新建门店") : tx("新建门店账号"))), `<div class="form-grid store-create-grid"><div class="field-full store-identity-fields">${imageEditor(draft.image)}<div class="field"><label for="store-name">${tx("门店名称")}</label><input class="input" id="store-name" name="name" value="${esc(store?.name)}" required maxlength="60" autocomplete="organization" ${ta("placeholder", "例如：杨国福大阪难波店")}></div></div>${addressFields(address)}${field(tx("联系人"), 'contact', `required maxlength="30" autocomplete="name" placeholder="门店负责人姓名"`, store?.contact === '待录入' ? '' : store?.contact)}${field(tx("联系电话"), 'phone', `type="tel" inputmode="tel" required maxlength="24" autocomplete="tel" placeholder="例如：090-1234-5678"`, store?.phone)}${(store && canReadMaster ? `<div class="field field-full store-edit-code"><label>${tx("负责人码")}</label><div><code data-store-code="${esc(store.id)}">${esc((store.accessCode || codeCache.get(store.id) || t("加载中…")))}</code>${copyIcon(store.id)}</div></div>` : '')}</div><div class="inline-editor-feedback" id="store-form-error" role="alert"></div>${(store ? `<div class="store-delete-confirm" id="store-delete-confirm" hidden><strong>${tx("删除“{0}”？", [esc(store.name)])}</strong><p>${tx("删除后门店账号将停用，历史订单与账单保留。")}</p><div>${button(tx("保留门店"), 'cancel-delete-store', 'secondary', 'type="button"')}${button(tx("确认删除"), 'confirm-delete-store', 'danger', `type="button" data-id="${esc(store.id)}"`, 'trash')}</div><div id="store-delete-error" class="inline-editor-feedback" role="alert"></div></div>` : '')}`, (store ? button(tx("删除门店"), 'delete-store', 'danger', 'type="button"', 'trash') : '') + button(tx("取消"), 'close', 'secondary', 'type="button"') + `<button type="submit" class="btn btn-primary">${(store ? tx("保存修改") : (personalAccounts ? tx("创建门店") : tx("创建账号")))}</button>`, 'store-form');
+    modal((store ? tx("编辑门店") : (personalAccounts ? tx("新建门店") : tx("新建门店账号"))), `<div class="form-grid store-create-grid"><div class="field-full store-identity-fields">${imageEditor(draft.image)}<div class="field"><label for="store-name">${tx("门店名称")}</label><input class="input" id="store-name" name="name" value="${esc(store?.name)}" required maxlength="60" autocomplete="organization" ${ta("placeholder", "例如：杨国福大阪难波店")}></div></div>${addressFields(address)}${field(tx("联系人"), 'contact', `${draft.allowBlankContact ? '' : 'required'} maxlength="30" autocomplete="name" placeholder="门店负责人姓名"`, store?.contact === '待录入' ? '' : store?.contact)}${field(tx("联系电话"), 'phone', `type="tel" inputmode="tel" ${draft.allowBlankPhone ? '' : 'required'} maxlength="24" autocomplete="tel" placeholder="例如：090-1234-5678"`, store?.phone)}${(store && canReadMaster ? `<div class="field field-full store-edit-code"><label>${tx("负责人码")}</label><div><code data-store-code="${esc(store.id)}">${esc((store.accessCode || codeCache.get(store.id) || t("加载中…")))}</code>${copyIcon(store.id)}</div></div>` : '')}</div><div class="inline-editor-feedback" id="store-form-error" role="alert"></div>${(store ? `<div class="store-delete-confirm" id="store-delete-confirm" hidden><strong>${tx("删除“{0}”？", [esc(store.name)])}</strong><p>${tx("删除后门店账号将停用，历史订单与账单保留。")}</p><div>${button(tx("保留门店"), 'cancel-delete-store', 'secondary', 'type="button"')}${button(tx("确认删除"), 'confirm-delete-store', 'danger', `type="button" data-id="${esc(store.id)}"`, 'trash')}</div><div id="store-delete-error" class="inline-editor-feedback" role="alert"></div></div>` : '')}`, (store ? button(tx("删除门店"), 'delete-store', 'danger', 'type="button"', 'trash') : '') + button(tx("取消"), 'close', 'secondary', 'type="button"') + `<button type="submit" class="btn btn-primary">${(store ? tx("保存修改") : (personalAccounts ? tx("创建门店") : tx("创建账号")))}</button>`, 'store-form');
     const form = document.querySelector('#store-form');
     form.dataset.storeId = store?.id || '';
     updateAddress(form.elements.addressDetail);
@@ -115,13 +117,14 @@ export function createStoreUI(ctx) {
   }
 
   async function createStore(form, data) {
+    const submittedDraft = draft;
     try {
       if (!draft || draft.loading || draft.crop) throw new Error('请先应用或取消图片裁剪。');
       const phone = String(data.phone || '').trim();
       if (phone && (!/^[+\d\s()（）ー−-]{7,24}$/.test(phone) || phone.replace(/\D/g, '').length < 7)) throw new Error('请填写有效的联系电话，例如 090-1234-5678。');
       const divisions = resolveJapanAddress(data), detail = String(data.addressDetail || '').trim();
       const name = String(data.name || '').trim(), contact = String(data.contact || '').trim();
-      if (!name || !detail || !contact || !phone) throw new Error('请完整填写门店名称、具体地址、联系人和联系电话。');
+      if (!name || !detail || (!contact && !draft.allowBlankContact) || (!phone && !draft.allowBlankPhone)) throw new Error('请完整填写门店名称、具体地址、联系人和联系电话。');
       const values = { name, contact, phone, image: draft.image || null, ...divisions,
         prefectureCode: data.prefectureCode, municipalityCode: data.municipalityCode, wardCode: data.wardCode || '',
         addressDetail: detail, city: divisions.municipality,
@@ -131,15 +134,16 @@ export function createStoreUI(ctx) {
         const current = model.getStore(form.dataset.storeId);
         if (!current || current.deletedAt) throw new Error('该门店已删除。');
         store = await model.updateStore(current.id, values);
-        closeOverlay(); render(); toast('门店信息已保存。');
+        if (form.isConnected && draft === submittedDraft) closeOverlay();
+        render(); toast('门店信息已保存。');
       } else {
         store = await model.addStore(values);
-        ui.quoteStore = store.id;
-        closeOverlay(); render();
+        if (form.isConnected && draft === submittedDraft) { ui.quoteStore = store.id; closeOverlay(); }
+        render();
         if (store.accessCode) codeCache.set(store.id, store.accessCode);
         toast(personalAccounts?'门店已创建，可复制负责人码登录。':'门店账号已创建。');
       }
-      draft = null;
+      if (draft === submittedDraft) draft = null;
       return store;
     } catch (error) {
       form.querySelector('#store-form-error').textContent = translatedError(error.message);

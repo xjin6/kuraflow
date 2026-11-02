@@ -2,6 +2,10 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 export const projectRoot=path.resolve(fileURLToPath(new URL('../../',import.meta.url)));
 export const browserSources={
+  "document-templates.js": "src/shared/document-templates.js",
+  "dispatch-ui.js": "src/features/orders/dispatch-ui.js",
+  "dispatch-order.js": "src/shared/dispatch-order.js",
+  "dispatch-price.js": "src/shared/dispatch-price.js",
   "daily-orders.js": "src/shared/daily-orders.js",
   "daily-orders-ui.js": "src/features/orders/daily-orders-ui.js",
   "topbar-tools.js": "src/ui/topbar-tools.js",
@@ -25,6 +29,8 @@ export const browserSources={
   "avatar-editor.js": "src/ui/avatar-editor.js",
   "directory-card.js": "src/ui/directory-card.js",
   "ui-controls.js": "src/ui/ui-controls.js",
+  "search-input.js": "src/ui/search-input.js",
+  "pdf-print.js": "src/ui/pdf-print.js",
   "ui-motion.js": "src/ui/ui-motion.js",
   "portal-icon.js": "src/ui/portal-icon.js",
   "sidebar-brand.js": "src/ui/sidebar-brand.js",
@@ -39,6 +45,7 @@ export const browserSources={
   "japan-addresses.js": "src/shared/japan-addresses.js"
 };
 export const styleSources={
+  "dispatch.css": "src/styles/dispatch.css",
   "daily-orders.css": "src/styles/daily-orders.css",
   "client-ordering.css": "src/styles/client-ordering.css",
   "i18n.css": "src/styles/i18n.css",

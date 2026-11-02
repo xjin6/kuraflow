@@ -35,6 +35,15 @@ test('connection secrets are encrypted, tenant authenticated, owner mutable and 
   await assert.rejects(store.getConnection(other),{status:503});
   await assert.rejects(createFlowStore({...env,STORE_CODE_KEY:'5'.repeat(64)}).getConnection(owner),{status:503});
 });
+test('real D1 connection writes enforce a trusted guard for both insert and replacement',async()=>{
+  await env.DB.exec('CREATE TABLE IF NOT EXISTS auth_atomic_guard(id INTEGER PRIMARY KEY,ok INTEGER NOT NULL CHECK(ok=1)); CREATE TABLE connection_write_permission(id INTEGER PRIMARY KEY,enabled INTEGER NOT NULL); INSERT INTO connection_write_permission(id,enabled) VALUES(1,0);');
+  const store=createFlowStore(env),owner=actor(),data={githubToken:'TEST_GUARDED_TOKEN',model:'a'},writeGuard={sql:'EXISTS(SELECT 1 FROM connection_write_permission WHERE id=? AND enabled=1)',params:[1]};
+  await assert.rejects(store.saveConnection(owner,data,null,{writeGuard}),{status:409});assert.equal(await store.getConnection(owner),null);
+  await env.DB.prepare('UPDATE connection_write_permission SET enabled=1 WHERE id=1').run();await store.saveConnection(owner,data,null,{writeGuard});
+  const before=await env.DB.prepare('SELECT * FROM flow_connections WHERE tenant_id=?').bind(owner.tenantId).first();
+  await env.DB.prepare('UPDATE connection_write_permission SET enabled=0 WHERE id=1').run();await assert.rejects(store.saveConnection(owner,{githubToken:'MUST_NOT_REPLACE',model:'b'},1,{writeGuard}),{status:409});
+  assert.deepEqual(await env.DB.prepare('SELECT * FROM flow_connections WHERE tenant_id=?').bind(owner.tenantId).first(),before);assert.deepEqual((await store.getConnection(owner)).data,data);
+});
 
 test('model catalogues are tenant/version scoped, allowlisted and reject stale concurrent writes',async()=>{
   let time=Date.now();const store=createFlowStore(env,{now:()=>time}),owner=actor(),other=actor();

@@ -19,20 +19,22 @@ async function until(condition,label='the UI did not settle'){
   assert.fail(label);
 }
 function click(document,selector){const node=document.querySelector(selector);assert.ok(node,selector);node.click();return node;}
-async function fixture(t,{platform=false,url='https://profile.example.test/?page=overview',person=principal(),initialState=null}={}){
+async function fixture(t,{platform=false,url='https://profile.example.test/?page=overview',person=principal(),initialState=null,features={},requestOverride=null}={}){
   const errors=[],calls=[],console=new VirtualConsole();console.on('jsdomError',error=>errors.push(error));
   const dom=new JSDOM('<!doctype html><div id="app"></div><div id="overlay-root"></div><div id="toast-container"></div>',{url,runScripts:'outside-only',pretendToBeVisual:true,virtualConsole:console});
   const {window}=dom,state=initialState||makeState();
   window.matchMedia=()=>({matches:true,addEventListener(){},removeEventListener(){},addListener(){},removeListener(){}});
   window.ResizeObserver=class{observe(){}unobserve(){}disconnect(){}};
   window.scrollTo=()=>{};window.HTMLElement.prototype.scrollIntoView=()=>{};
-  window.__KURAFLOW_FLOW_ENABLED__=false;
+  window.__KURAFLOW_FLOW_ENABLED__=false;window.__KURAFLOW_UI_FEATURES__=features;
   if(platform)window.__KURAFLOW_ACCOUNT_PRINCIPAL__=person;
   else window.__KURAFLOW_SESSION__={principal:person,state,revision:1};
   window.fetch=async(path,options={})=>{
     const route=String(path),body=options.body?JSON.parse(options.body):undefined;calls.push({path:route,body});
+    if(requestOverride){const result=requestOverride(route,body);if(result!==undefined)return await result;}
     if(route.startsWith('/api/notifications'))return response({items:[],unreadCount:0,through:0,hasMore:false});
     if(route==='/api/state')return response({principal:person,state,revision:1});
+    if(route==='/api/flow/dispatch/status')return response({enabled:true,available:true,model:'test-model'});
     if(route==='/api/flow/status')return response({enabled:false,managed:true,connected:false});
     if(route==='/api/platform/kitchens')return response({kitchens:[{id:'tenant-test',name:'测试厨房',owner_name:'测试负责人',active:1,seats:0,avatarUrl:null,avatarVersion:0}]});
     if(route.startsWith('/api/team/list?')){
@@ -49,8 +51,36 @@ async function fixture(t,{platform=false,url='https://profile.example.test/?page
   return {window,document:window.document,calls};
 }
 
+for (const scenario of [
+  {label:'management inventory',query:'?page=catalogue',id:'catalogue-search'},
+  {label:'management pricing',query:'?page=catalogue&tab=pricing',id:'catalogue-search'},
+  {label:'management orders',query:'?page=orders',id:'list-search'},
+  {label:'store ordering',query:'?view=client',id:'product-search',store:true},
+  {label:'platform customers',query:'?login=platform',id:'accounts-search',platform:true},
+]) test(`${scenario.label} waits for Chinese IME commit before replacing its search field`,async t=>{
+  const person=principal(scenario.platform?{role:'platform',tenantId:null}:scenario.store?{role:'store',storeId:'store-a'}:{});
+  const {window,document}=await fixture(t,{url:'https://profile.example.test/'+scenario.query,person,platform:scenario.platform});
+  await until(()=>document.getElementById(scenario.id));
+  const field=document.getElementById(scenario.id);field.focus();
+  field.value='n';field.dispatchEvent(new window.InputEvent('input',{bubbles:true}));
+  field.dispatchEvent(new window.CompositionEvent('compositionstart',{bubbles:true}));
+  field.value='niugu';field.dispatchEvent(new window.InputEvent('input',{bubbles:true,isComposing:true}));
+  await new Promise(resolve=>setTimeout(resolve,240));
+  assert.equal(document.getElementById(scenario.id),field,'composition must keep the original input node');
+  assert.equal(document.activeElement,field);
+  field.value='牛骨';field.setSelectionRange(2,2);
+  field.dispatchEvent(new window.CompositionEvent('compositionend',{bubbles:true,data:'牛骨'}));
+  field.dispatchEvent(new window.InputEvent('input',{bubbles:true,data:'牛骨'}));
+  await new Promise(resolve=>setTimeout(resolve,240));
+  const next=document.getElementById(scenario.id);
+  assert.notEqual(next,field,'search still updates the page after commit');
+  assert.equal(next.value,'牛骨');assert.equal(document.activeElement,next);assert.equal(next.selectionStart,2);
+});
+
 test('management uses a list icon and the personal footer opens its own employee scope',async t=>{
   const {document,calls,window}=await fixture(t);
+  assert.equal(document.title,'测试厨房 · 管理工作台 | 倉流');
+  assert.doesNotMatch(document.title,/每度商事/,'each tenant receives its own browser title');
   const todo=document.querySelector('.nav-list [data-page="tasks"]');assert.ok(todo);
   assert.equal(todo.querySelectorAll('svg circle').length,3,'the todo navigation uses bullet markers');
   assert.equal(document.querySelector('.nav-list [data-page="team"]'),null);
@@ -117,6 +147,33 @@ test('store orders deep link defaults to the complete daily group and keeps head
   assert.equal(document.querySelector('[data-action="client-products"]').outerHTML,action);
 });
 
+test('individual store orders retain saved item names and units when catalogue changes or items disappear',async t=>{
+  const state=makeState();state.products=[{id:'p1',name:'改名后的目录商品',unit:'KG',spec:'新规格'}];
+  state.orders=[{id:'history-one',storeId:'store-a',deliveryDate:'2026-10-30',submittedAt:'2026-10-29T01:00:00Z',stage:'delivered',items:[
+    {productId:'p1',productName:'下单时的商品名',unit:'箱',qty:2,price:100},
+    {productId:'no-catalogue-row',productName:'已归档商品',unit:'袋',qty:1,price:50},
+  ]}];
+  const {document}=await fixture(t,{url:'https://profile.example.test/?login=store&page=my-orders&orderView=individual',person:principal({role:'store',storeId:'store-a'}),initialState:state});
+  await until(()=>document.querySelector('.order-line-summary'));
+  const text=document.querySelector('.order-line-summary').textContent;
+  assert.match(text,/下单时的商品名/);assert.match(text,/已归档商品/);assert.match(text,/2\s+箱/);assert.doesNotMatch(text,/改名后的目录商品/);
+});
+
+test('slow order submission locks cart fields across page navigation and restores them on failure',async t=>{
+  const state=makeState();state.products=[{id:'p1',name:'待提交商品',unit:'袋',category:'冷冻品',stockUnlimited:true,saleUnits:[{unit:'袋',perBase:1},{unit:'箱',perBase:.1}]}];state.prices={'store-a':{p1:100}};state.cart={p1:2};state.cartNote='原备注';state.cartDeliveryDate='2026-11-02';
+  let rejectSubmission;const waiting=new Promise((resolve,reject)=>rejectSubmission=reject),sent=[];
+  const {document,window}=await fixture(t,{url:'https://profile.example.test/?login=store&page=products',person:principal({role:'store',storeId:'store-a'}),initialState:state,requestOverride:(route,body)=>{if(route==='/api/commands'){sent.push(body);return waiting;}}});
+  document.querySelector('#order-note').dispatchEvent(new window.Event('input',{bubbles:true}));
+  document.querySelector('[data-action="submit-order"]').click();await until(()=>sent.length===1);
+  for(const selector of ['[data-cart-input]','[data-cart-unit]','#delivery-date','#order-note','[data-action="cart-plus"]','[data-action="submit-order"]'])assert.equal(document.querySelector(selector).disabled,true,selector);
+  click(document,'.nav-list [data-page="my-orders"]');await until(()=>document.querySelector('h1')?.textContent==='我的订单');
+  click(document,'[data-action="client-products"]');await until(()=>document.querySelector('[data-cart-input]'));
+  assert.equal(document.querySelector('[data-cart-input]').disabled,true);assert.equal(document.querySelector('#order-note').value,'原备注');
+  rejectSubmission(new TypeError('simulated network failure'));await until(()=>!document.querySelector('[data-action="submit-order"]').disabled);
+  assert.equal(document.querySelector('[data-cart-input]').value,'2');assert.equal(document.querySelector('[data-cart-input]').disabled,false);assert.equal(document.querySelector('#order-note').value,'原备注');assert.equal(document.querySelector('#order-note').disabled,false);assert.equal(sent.length,1);
+  assert.match(window.localStorage.getItem('kuraflow-draft:tenant-test:person-owner'),/原备注/);
+});
+
 test('platform retains customer employee support and its footer opens platform staff with avatar editing',async t=>{
   const person=principal({role:'platform',tenantId:null,organizationAvatarUrl:null,organizationAvatarVersion:0});
   const {document}=await fixture(t,{platform:true,url:'https://profile.example.test/?login=platform',person});
@@ -133,4 +190,16 @@ test('platform retains customer employee support and its footer opens platform s
   await until(()=>document.querySelector('#accounts-avatar-form'));
   assert.equal(document.querySelector('#modal-title').textContent,'个人头像');
   assert.equal(document.querySelector('#account-avatar-file').accept,'image/png,image/jpeg,image/webp');
+});
+
+test('dispatch is hidden by default, rejects direct page entry and updates the menu on feature changes',async t=>{
+  const {window,document}=await fixture(t,{url:'https://profile.example.test/?page=dispatch'});
+  assert.equal(document.querySelector('[data-page="dispatch"]'),null);assert.equal(document.querySelector('h1').textContent,'经营概览');assert.equal(new URL(window.location.href).searchParams.get('page'),'overview');
+  window.document.dispatchEvent(new window.CustomEvent('kuraflow:ui-features',{detail:{dispatchEnabled:true}}));
+  assert.ok(document.querySelector('.nav-list [data-page="dispatch"]'));click(document,'.nav-list [data-page="dispatch"]');await until(()=>document.querySelector('.dispatch-workspace'));
+  assert.equal(document.querySelector('h1').textContent,'开货纳品');
+  const draft=document.querySelector('[data-dispatch-field="text"]');draft.value='保留我的草稿';draft.dispatchEvent(new window.Event('input',{bubbles:true}));
+  window.document.dispatchEvent(new window.CustomEvent('kuraflow:ui-features',{detail:{dispatchEnabled:false}}));
+  assert.equal(document.querySelector('.nav-list [data-page="dispatch"]'),null);assert.equal(document.querySelector('.dispatch-workspace'),null);assert.equal(document.querySelector('h1').textContent,'经营概览');
+  assert.match(window.sessionStorage.getItem('kuraflow-dispatch:'+JSON.stringify(['tenant-test','person-owner'])),/保留我的草稿/);
 });

@@ -98,13 +98,13 @@ test('avatar storage and audit failure roll back the image, revision and metadat
   const row=await env.DB.prepare('SELECT action,target_id FROM account_audit WHERE target_id=?').bind(f.member.id).first();assert.equal(row.action,'更新个人头像');assert.equal(row.target_id,f.member.id);
 });
 
-test('an actor suspension or store deletion racing avatar validation aborts the write',async()=>{
-  for(const race of ['suspend','store-delete']){
+test('logout, suspension, credential changes or store deletion racing avatar validation abort the write',async()=>{
+  for(const race of ['suspend','logout','version','store-delete']){
     const f=await fixture(),db=env.DB,target=race==='suspend'?f.owner:f.storeMember;
     let raced=false,proxy;
     proxy=new Proxy(db,{get(base,key){
       if(key==='withSession')return ()=>proxy;
-      if(key==='batch')return async statements=>{if(!raced){raced=true;if(race==='suspend')await db.prepare("UPDATE staff_accounts SET status='disabled' WHERE id=?").bind(f.owner.id).run();else{const row=await db.prepare('SELECT core_json FROM tenants WHERE id=?').bind(f.tenantId).first(),core=JSON.parse(row.core_json);core.stores.find(store=>store.id==='store-a').deletedAt='2026-10-21';await db.prepare('UPDATE tenants SET core_json=? WHERE id=?').bind(JSON.stringify(core),f.tenantId).run();}}return db.batch(statements);};
+      if(key==='batch')return async statements=>{if(!raced){raced=true;if(race==='suspend')await db.prepare("UPDATE staff_accounts SET status='disabled' WHERE id=?").bind(f.owner.id).run();else if(race==='logout')await db.prepare('DELETE FROM account_sessions WHERE account_id=?').bind(f.owner.id).run();else if(race==='version')await db.prepare('UPDATE staff_accounts SET version=version+1 WHERE id=?').bind(f.owner.id).run();else{const row=await db.prepare('SELECT core_json FROM tenants WHERE id=?').bind(f.tenantId).first(),core=JSON.parse(row.core_json);core.stores.find(store=>store.id==='store-a').deletedAt='2026-10-21';await db.prepare('UPDATE tenants SET core_json=? WHERE id=?').bind(JSON.stringify(core),f.tenantId).run();}}return db.batch(statements);};
       const value=base[key];return typeof value==='function'?value.bind(base):value;
     }});
     ok(await request('/api/team/avatar',save(target),f.owner.cookie,{env:{...env,DB:proxy}}),409);

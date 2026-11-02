@@ -97,6 +97,9 @@ test('delivery PDF uses the approved landscape page and stored order values with
   assert.ok(pdf.runs.includes('250'));
   assert.ok(pdf.runs.includes('20'));
   assert.match(pdf.text, /¥270 -/);
+  assert.match(pdf.text, /消費税（8%）/);
+  assert.match(pdf.text, /税込合計/);
+  assert.doesNotMatch(pdf.text, /税区分未確認/);
   assert.doesNotMatch(pdf.text, /現在の商品名|現在の規格|98765/);
   assert.deepEqual(record, before, 'export does not mutate historical order data');
 });
@@ -145,6 +148,14 @@ test('unknown price and tax remain explicitly unknown in emitted totals', async 
   assert.match(pdf.text, /税区分未確認/);
   assert.match(pdf.text, /運賃未確認/);
   assert.doesNotMatch(pdf.text, /¥0 -/);
+});
+test('one unknown tax line cannot hide confirmed 8 percent tax on other lines',async()=>{
+ const record=makeRecord([item({qty:1,price:100}),item({productName:'税率未設定テスト',qty:1,price:50,taxBasis:'unspecified',taxRate:null})]);
+ const pdf=await inspectPdf(await createOrderPDF(record,pdfOptions));
+ assert.match(pdf.text,/消費税（8%・確認済）/);assert.ok(pdf.runs.includes('8'));
+ assert.match(pdf.text,/税率未設定テスト 注文時の規格（税区分未確認）/);
+ assert.equal(record.gross,null);assert.match(pdf.text,/税込合計/);assert.match(pdf.text,/未確定/);
+ assert.doesNotMatch(pdf.text,/¥162 -/,'missing tax must not silently inherit 8 percent');
 });
 
 test('inclusive and mixed taxes preserve the settlement arithmetic in the PDF', async () => {

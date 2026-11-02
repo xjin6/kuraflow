@@ -148,9 +148,11 @@ export function createBusinessUI(ctx) {
     const hint = form.querySelector('[data-inventory-conversion]');
     if (!hint) return;
     const p = model.getProduct(form.dataset.product), field = form.elements.quantity;
+    const requiresCount = form.dataset.inlineKind === 'warehouse' && model.isStockUnlimited(p.id) && !form.elements.unlimited?.checked;
+    field.required = requiresCount;
     const unit = form.elements.inventoryUnit?.value || form.elements.allocationUnit?.value || p.unit;
     if (field.value === '') {
-      setI18nText(hint, () => (form.dataset.inlineKind === 'warehouse' ? t("留空表示未盘点。") : t("留空使用共享余量。")), "textContent");
+      setI18nText(hint, () => (requiresCount ? t("从无限库存改为有限库存时，请填写当前盘点总量。") : form.dataset.inlineKind === 'warehouse' ? t("留空表示未盘点。") : t("留空使用共享余量。")), "textContent");
       return;
     }
     const value = Number(field.value);
@@ -167,7 +169,13 @@ export function createBusinessUI(ctx) {
     }
     const form = input.closest('.inventory-editor');
     if (!form || !['quantity','inventoryUnit','allocationUnit','unlimited'].includes(input.name)) return false;
-    if(input.name==='unlimited'){form.elements.quantity.disabled=input.checked;form.elements.inventoryUnit.disabled=input.checked;setI18nText(form.querySelector('[data-inventory-conversion]'), () => (input.checked ? t("不受库存数量限制。") : t("填写盘点总量；留空为未盘点。")), "textContent");return true;}
+    if(input.name==='unlimited'){
+      form.elements.quantity.disabled=input.checked;form.elements.inventoryUnit.disabled=input.checked;
+      form.elements.quantity.required=!input.checked&&model.isStockUnlimited(form.dataset.product);
+      if(input.checked)setI18nText(form.querySelector('[data-inventory-conversion]'), () => t("不受库存数量限制。"), "textContent");
+      else updateInventoryHint(form);
+      return true;
+    }
     if (input.name !== 'quantity' && form.dataset.entryUnit !== input.value) {
       const field = form.elements.quantity, p = model.getProduct(form.dataset.product);
       if (field.value !== '' && Number.isFinite(Number(field.value))) {

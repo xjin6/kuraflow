@@ -9,6 +9,11 @@ const MEMBER_LIMIT = null;
 const fail = (message, status=400, code='ACCOUNT_ERROR') => { throw Object.assign(new Error(message), {status, code}); };
 const json = (value, status=200, headers={}) => Response.json(value, {status, headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...headers}});
 const guard = db => db.prepare('INSERT INTO auth_atomic_guard(id,ok) VALUES(1,CASE WHEN changes()=1 THEN 1 ELSE 0 END) ON CONFLICT(id) DO UPDATE SET ok=excluded.ok');
+// Passed only by authenticated server routes, never accepted from a JSON body.
+const sessionGuards = (db,writeGuard) => writeGuard ? [db.prepare('INSERT INTO auth_atomic_guard(id,ok) VALUES(1,CASE WHEN ('+writeGuard.sql+') THEN 1 ELSE 0 END) ON CONFLICT(id) DO UPDATE SET ok=excluded.ok').bind(...writeGuard.params)] : [];
+async function guardedAccountBatch(db,statements) {
+  try{return await db.batch(statements);}catch(error){if(/CHECK constraint/.test(String(error.message)))fail('账号状态已变更，请刷新后重试。',409,'ACCOUNT_CHANGED');throw error;}
+}
 const publicAccount = row => ({id:row.id,username:row.account_role==='member'?row.login_id:null,loginId:row.account_role==='member'?row.login_id:null,tenantId:row.tenant_id,storeId:row.store_id,role:row.role,accountRole:row.account_role,name:row.name,contact:row.contact,status:row.status,version:row.version??0,deletedAt:row.deleted_at??null,createdAt:row.created_at,lastLogin:row.last_login,avatarUrl:null,avatarVersion:0});
 const identity = row => ({...publicAccount(row),userId:row.id,displayName:row.name});
 const cookieName = config => config.local?'kuraflow_local_account':'__Host-kuraflow_account';
@@ -46,14 +51,16 @@ function requirePlatformOwner(actor) {
 function requirePlatform(actor) {
   if(actor?.role!=='platform'||!['owner','member'].includes(actor.accountRole)||actor.tenantId!=null||actor.storeId!=null||!actor.userId)fail('仅平台可访问。',403);
 }
-function ownerWriteGuard(actor) {
-  return {
+function ownerWriteGuard(actor,writeGuard) {
+  const result = {
     sql:`EXISTS(SELECT 1 FROM staff_accounts p WHERE p.id=? AND p.role=? AND p.account_role='owner' AND p.status='active' AND p.version=? AND p.tenant_id IS ? AND p.store_id IS ?
       AND NOT EXISTS(SELECT 1 FROM staff_account_archives x WHERE x.account_id=p.id)
-      AND (p.role='platform' OR EXISTS(SELECT 1 FROM organizations o WHERE o.tenant_id=p.tenant_id AND o.active=1 AND (o.expires_on IS NULL OR o.expires_on>=?)))
+      AND (p.role='platform' OR EXISTS(SELECT 1 FROM organizations o WHERE o.tenant_id=p.tenant_id AND o.active=1 AND (o.expires_on IS NULL OR o.expires_on='' OR o.expires_on>=?)))
       AND (p.store_id IS NULL OR EXISTS(SELECT 1 FROM tenants t,json_each(t.core_json,'$.stores') s WHERE t.id=p.tenant_id AND json_extract(s.value,'$.id')=p.store_id AND COALESCE(json_extract(s.value,'$.deletedAt'),'')='')))`,
     params:[actor.userId,actor.role,actor.version??0,actor.tenantId??null,actor.storeId??null,new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Tokyo',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date())],
   };
+  if(writeGuard){result.sql+=' AND ('+writeGuard.sql+')';result.params.push(...writeGuard.params);}
+  return result;
 }
 const activeStoreGuard=`(? IS NULL OR EXISTS(SELECT 1 FROM tenants t,json_each(t.core_json,'$.stores') s WHERE t.id=? AND json_extract(s.value,'$.id')=? AND COALESCE(json_extract(s.value,'$.deletedAt'),'')=''))`;
 export async function getIdentity(request,env) {
@@ -70,11 +77,11 @@ export async function accountMutationGuard(request,env,actor) {
   if(!/^[a-f0-9]{64}$/.test(token||''))fail('登录已过期，请重新登录。',401);
   return {
     sql:`EXISTS(SELECT 1 FROM account_sessions s JOIN staff_accounts a ON a.id=s.account_id
-      JOIN organizations o ON o.tenant_id=a.tenant_id WHERE s.hash=? AND s.expires>CAST(strftime('%s','now') AS INTEGER)
+      LEFT JOIN organizations o ON o.tenant_id=a.tenant_id WHERE s.hash=? AND s.expires>CAST(strftime('%s','now') AS INTEGER)
       AND s.version=a.version AND a.id=? AND a.version=? AND a.role=? AND a.account_role=?
       AND a.tenant_id IS ? AND a.store_id IS ? AND a.status='active'
       AND NOT EXISTS(SELECT 1 FROM staff_account_archives x WHERE x.account_id=a.id)
-      AND o.active=1 AND (o.expires_on IS NULL OR o.expires_on>=date('now','+9 hours')))`,
+      AND (a.role='platform' OR (o.active=1 AND (o.expires_on IS NULL OR o.expires_on='' OR o.expires_on>=date('now','+9 hours')))))`,
     params:[await hashToken(token),actor.userId,actor.version??0,actor.role,actor.accountRole,actor.tenantId??null,actor.storeId??null],
   };
 }
@@ -91,18 +98,18 @@ async function allowedScope(db,actor,body) {
   if(storeId&&!validStore(org,storeId))fail('门店不存在或已停用。',404);
   return {tenantId,storeId,org,role:storeId?'store':'admin'};
 }
-async function ensureOrganization(db,tenantId) {
+async function ensureOrganization(db,tenantId,writeGuard) {
   const tenant=await db.prepare('SELECT * FROM tenants WHERE id=?').bind(tenantId).first();if(!tenant)fail('中央厨房不存在。',404);
-  await db.prepare("INSERT OR IGNORE INTO organizations(tenant_id,code,plan,admin_limit,store_limit,created_at) VALUES(?,?,'标准版',3,3,?)").bind(tenantId,'ORG-'+crypto.randomUUID(),now()).run();
-  return orgFor(db,tenantId);
+  await db.prepare("INSERT OR IGNORE INTO organizations(tenant_id,code,plan,admin_limit,store_limit,created_at) SELECT ?,?,'标准版',3,3,?"+(writeGuard?' WHERE ('+writeGuard.sql+')':'')).bind(tenantId,'ORG-'+crypto.randomUUID(),now(),...(writeGuard?.params||[])).run();
+  const org=await orgFor(db,tenantId);if(!org)fail('账号状态已变更，请刷新后重试。',409);return org;
 }
-export async function ensureMaster(db,env,tenantId,storeId=null,details={}, {includeCode=true}={}) {
-  const org=await ensureOrganization(db,tenantId),store=storeId?validStore(org,storeId):null;if(storeId&&!store)fail('门店不存在或已停用。',404);
+export async function ensureMaster(db,env,tenantId,storeId=null,details={}, {includeCode=true,writeGuard}={}) {
+  const org=await ensureOrganization(db,tenantId,writeGuard),store=storeId?validStore(org,storeId):null;if(storeId&&!store)fail('门店不存在或已停用。',404);
   for(let attempt=0;attempt<4;attempt++) {
     const existing=await db.prepare("SELECT a.*,k.key_cipher FROM staff_accounts a LEFT JOIN account_keys k ON k.account_id=a.id WHERE a.tenant_id=? AND a.store_id IS ? AND a.account_role='owner'").bind(tenantId,storeId).first();
     if(existing?.key_cipher)return {account:(await withAccountAvatars(db,[publicAccount(existing)]))[0],...(includeCode?{masterCode:await decryptCode(env,existing,existing.key_cipher)}:{})};
     const account=existing||{id:crypto.randomUUID(),tenant_id:tenantId,store_id:storeId,role:storeId?'store':'admin',account_role:'owner',name:details.name||store?.contact||'厨房负责人',contact:details.contact||store?.phone||'',version:0,created_at:now()};
-    const code=await legacyStoreCode(db,env,tenantId,storeId)||generateMasterCode(),cipher=await encryptCode(env,account,code),statements=[];
+    const code=await legacyStoreCode(db,env,tenantId,storeId)||generateMasterCode(),cipher=await encryptCode(env,account,code),statements=sessionGuards(db,writeGuard);
     if(existing)statements.push(db.prepare("UPDATE staff_accounts SET status='active',password_hash=NULL,version=version+1 WHERE id=? AND version=? AND NOT EXISTS(SELECT 1 FROM account_keys WHERE account_id=?)").bind(account.id,account.version,account.id),guard(db));
     else statements.push(db.prepare("INSERT INTO staff_accounts(id,login_id,tenant_id,store_id,role,account_role,name,contact,status,created_at) VALUES(?,?,?,?,?,'owner',?,?,'active',?)").bind(account.id,'master:'+account.id,tenantId,storeId,account.role,account.name,account.contact,account.created_at));
     statements.push(db.prepare("INSERT INTO account_keys(account_id,kind,key_hash,key_cipher,created_at) VALUES(?,'master',?,?,?)").bind(account.id,await hashToken(code),cipher,now()),db.prepare('DELETE FROM account_sessions WHERE account_id=?').bind(account.id),db.prepare('DELETE FROM account_invites WHERE account_id=?').bind(account.id));
@@ -110,9 +117,9 @@ export async function ensureMaster(db,env,tenantId,storeId=null,details={}, {inc
   }
   fail('负责人码生成冲突，请重试。',409);
 }
-export async function getStoreMasterCode(db,env,actor,storeId) {
+export async function getStoreMasterCode(db,env,actor,storeId,{writeGuard}={}) {
   const scope=await allowedScope(db,actor,{tenantId:actor.tenantId,storeId});
-  const result=await ensureMaster(db,env,scope.tenantId,scope.storeId);return {storeId,accessCode:result.masterCode};
+  const result=await ensureMaster(db,env,scope.tenantId,scope.storeId,{}, {writeGuard});return {storeId,accessCode:result.masterCode};
 }
 export async function provisionPlatform(db,{key}) {
   let account=await db.prepare("SELECT * FROM staff_accounts WHERE role='platform' AND account_role='owner'").first();
@@ -123,36 +130,36 @@ export async function provisionPlatform(db,{key}) {
   const statements=[db.prepare("INSERT INTO staff_accounts(id,login_id,role,account_role,name,contact,status,created_at) VALUES(?,?,'platform','owner',?,?,'active',?) ON CONFLICT(id) DO UPDATE SET status='active',password_hash=NULL,version=staff_accounts.version+1").bind(account.id,'platform:'+account.id,account.name,account.contact,now()),db.prepare("INSERT INTO account_keys(account_id,kind,key_hash,created_at) VALUES(?,'platform',?,?)").bind(account.id,await hashToken(platformKey),now()),db.prepare('DELETE FROM account_sessions WHERE account_id=?').bind(account.id),db.prepare('DELETE FROM account_invites WHERE account_id=?').bind(account.id)];
   await db.batch(statements);return {account:publicAccount({...account,status:'active'}),platformKey};
 }
-export async function migrateExistingOrganizations(db,env) {
+export async function migrateExistingOrganizations(db,env,{writeGuard}={}) {
   const tenants=await db.prepare('SELECT id,core_json FROM tenants').all();
-  for(const tenant of tenants.results){await ensureMaster(db,env,tenant.id);for(const store of JSON.parse(tenant.core_json).stores||[])if(!store.deletedAt)await ensureMaster(db,env,tenant.id,store.id);}
+  for(const tenant of tenants.results){await ensureMaster(db,env,tenant.id,null,{}, {writeGuard});for(const store of JSON.parse(tenant.core_json).stores||[])if(!store.deletedAt)await ensureMaster(db,env,tenant.id,store.id,{}, {writeGuard});}
   return {tenants:tenants.results.length};
 }
 function settings(body) { const plan=text(body.plan||'标准版','套餐',40),expires=body.expiresOn||null;if(expires&&(!/^\d{4}-\d{2}-\d{2}$/.test(expires)||Number.isNaN(Date.parse(expires))||new Date(expires).toISOString().slice(0,10)!==expires))fail('请选择有效的到期日期。');return {plan,expires}; }
-export async function createKitchen(db,env,actor,body) {
+export async function createKitchen(db,env,actor,body,{writeGuard}={}) {
   requirePlatformOwner(actor);
   const name=text(body.name,'中央厨房名称'),ownerName=text(body.ownerName,'负责人姓名'),contact=text(body.contact,'联系方式',120,true),opts=settings(body);
   const tenantId=body.existingTenantId?text(body.existingTenantId,'中央厨房',160):text(body.requestId||crypto.randomUUID(),'请求编号',160);
   const existing=await db.prepare('SELECT id FROM tenants WHERE id=?').bind(tenantId).first();if(body.existingTenantId&&!existing)fail('中央厨房不存在。',404);
   const org=existing&&await orgFor(db,tenantId);
   if(!org){const core={version:2,stores:[],prices:{},quoteMeta:{},unitQuotes:{},inventory:{},storeAllocations:{},cart:{},settings:{companyName:name,currency:'JPY',language:'zh-CN',cutoffTime:'22:00'}};
-    const statements=existing?[]:[db.prepare('INSERT INTO tenants(id,name,core_json) VALUES(?,?,?)').bind(tenantId,name,JSON.stringify(core))];
+    const statements=[...sessionGuards(db,writeGuard),...(existing?[]:[db.prepare('INSERT INTO tenants(id,name,core_json) VALUES(?,?,?)').bind(tenantId,name,JSON.stringify(core))])];
     statements.push(db.prepare('INSERT INTO organizations(tenant_id,code,plan,expires_on,admin_limit,store_limit,created_at) VALUES(?,?,?,?,3,3,?)').bind(tenantId,'ORG-'+crypto.randomUUID(),opts.plan,opts.expires,now()),audit(db,actor,'开通中央厨房',tenantId,tenantId));
-    try{await db.batch(statements);}catch(error){if(!/UNIQUE/.test(error.message))throw error;}
+    try{await guardedAccountBatch(db,statements);}catch(error){if(!/UNIQUE/.test(error.message))throw error;}
   }
-  return {tenantId,...await ensureMaster(db,env,tenantId,null,{name:ownerName,contact})};
+  return {tenantId,...await ensureMaster(db,env,tenantId,null,{name:ownerName,contact},{writeGuard})};
 }
-export async function createStaff(db,actor,body) {
+export async function createStaff(db,actor,body,{writeGuard}={}) {
   const scope=await allowedScope(db,actor,body),loginId=username(body.username),name=text(body.name||loginId,'姓名'),contact=text(body.contact,'联系方式',120,true);
   const id=text(body.requestId||crypto.randomUUID(),'请求编号',160),prior=await db.prepare('SELECT a.*,(SELECT deleted_at FROM staff_account_archives x WHERE x.account_id=a.id) AS deleted_at FROM staff_accounts a WHERE a.id=?').bind(id).first();
   if(prior){if(prior.tenant_id!==scope.tenantId||prior.store_id!==scope.storeId||prior.login_id!==loginId||prior.account_role!=='member'||prior.deleted_at)fail('请求编号冲突。',409);return {account:publicAccount(prior)};}
-  const hashed=await passwordHash(body.password),actorGuard=ownerWriteGuard(actor);
+  const hashed=await passwordHash(body.password),actorGuard=ownerWriteGuard(actor,writeGuard);
   try{await db.batch([
     db.prepare(`INSERT INTO staff_accounts(id,login_id,tenant_id,store_id,role,account_role,name,contact,status,password_hash,created_at) SELECT ?,?,?,?,?,'member',?,?,'active',?,? WHERE ${actorGuard.sql} AND ${activeStoreGuard}`).bind(id,loginId,scope.tenantId,scope.storeId,scope.role,name,contact,hashed,now(),...actorGuard.params,scope.storeId,scope.tenantId,scope.storeId),guard(db),audit(db,actor,'添加管理员',id,scope.tenantId,scope.storeId)
   ]);}catch(error){if(/login_id|staff_username_normalized/.test(error.message))fail('账号名已被使用，请换一个。',409);if(/CHECK constraint/.test(error.message))fail('账号状态已变更，请刷新后重试。',409);throw error;}
   return {account:publicAccount({id,login_id:loginId,tenant_id:scope.tenantId,store_id:scope.storeId,role:scope.role,account_role:'member',name,contact,status:'active',created_at:now()})};
 }
-async function manageStaff(db,actor,body) {
+async function manageStaff(db,actor,body,{writeGuard}={}) {
   const target=await db.prepare('SELECT a.*,(SELECT deleted_at FROM staff_account_archives x WHERE x.account_id=a.id) AS deleted_at FROM staff_accounts a WHERE a.id=?').bind(text(body.accountId||body.id,'账号',160)).first();if(!target)fail('未找到账号。',404);
   const scope=await allowedScope(db,actor,{tenantId:target.tenant_id,storeId:target.store_id});
   if(scope.tenantId!==target.tenant_id||scope.storeId!==target.store_id||target.account_role!=='member')fail('无权修改此账号。',403);
@@ -164,14 +171,14 @@ async function manageStaff(db,actor,body) {
   const hashed=body.password?await passwordHash(body.password):target.password_hash;
   if(action==='enable'&&!hashed)fail('请先为此账号设置密码。');
   const status=action==='disable'?'disabled':action==='enable'||(action==='edit'&&target.status==='pending'&&hashed)?'active':target.status;
-  const actorGuard=ownerWriteGuard(actor);
+  const actorGuard=ownerWriteGuard(actor,writeGuard);
   try{await db.batch([
     db.prepare(`UPDATE staff_accounts SET login_id=?,name=?,contact=?,password_hash=?,status=?,version=version+1 WHERE id=? AND version=? AND account_role='member' AND tenant_id IS ? AND store_id IS ?
       AND NOT EXISTS(SELECT 1 FROM staff_account_archives x WHERE x.account_id=staff_accounts.id) AND ${actorGuard.sql} AND ${activeStoreGuard}`).bind(loginId,name,contact,hashed,status,target.id,target.version,scope.tenantId,scope.storeId,...actorGuard.params,scope.storeId,scope.tenantId,scope.storeId),guard(db),db.prepare('DELETE FROM account_sessions WHERE account_id=?').bind(target.id),db.prepare('DELETE FROM account_invites WHERE account_id=?').bind(target.id),audit(db,actor,{edit:'修改管理员',disable:'停用管理员',enable:'启用管理员'}[action],target.id,scope.tenantId,scope.storeId)
   ]);}catch(error){if(/login_id|staff_username_normalized/.test(error.message))fail('账号名已被使用。',409);if(/CHECK constraint/.test(error.message))fail('账号已变更，请刷新。',409);throw error;}
   return {ok:true};
 }
-async function archiveStaff(db,actor,body,restore=false) {
+async function archiveStaff(db,actor,body,restore=false,{writeGuard}={}) {
   if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).length!==2||Object.keys(body).some(key=>!['accountId','version'].includes(key)))fail('管理员操作字段不正确。');
   const id=text(body.accountId,'账号',160);
   if(!Number.isSafeInteger(body.version)||body.version<0)fail('请刷新账号信息后重试。',409,'ACCOUNT_CHANGED');
@@ -181,7 +188,7 @@ async function archiveStaff(db,actor,body,restore=false) {
   const scope=await allowedScope(db,actor,{tenantId:target.tenant_id,storeId:target.store_id});
   if(scope.tenantId!==target.tenant_id||scope.storeId!==target.store_id)fail('无权修改此账号。',403);
   if(target.version!==body.version||Boolean(target.deleted_at)!==restore)fail('账号状态已变更，请刷新后重试。',409,'ACCOUNT_CHANGED');
-  const actorGuard=ownerWriteGuard(actor),stamp=now();
+  const actorGuard=ownerWriteGuard(actor,writeGuard),stamp=now();
   try{await db.batch([
     db.prepare(`UPDATE staff_accounts SET status='disabled',version=version+1 WHERE id=? AND version=? AND account_role='member' AND role=? AND tenant_id IS ? AND store_id IS ?
       AND ${restore?'':'NOT '}EXISTS(SELECT 1 FROM staff_account_archives x WHERE x.account_id=staff_accounts.id)
@@ -195,13 +202,14 @@ async function archiveStaff(db,actor,body,restore=false) {
   ]);}catch(error){if(/CHECK constraint|UNIQUE constraint/.test(error.message))fail('账号状态已变更，请刷新后重试。',409,'ACCOUNT_CHANGED');throw error;}
   return {ok:true,account:(await withAccountAvatars(db,[publicAccount({...target,status:'disabled',version:body.version+1,deleted_at:restore?null:stamp})]))[0]};
 }
-async function masterKeyAction(db,env,actor,body) {
+async function masterKeyAction(db,env,actor,body,{writeGuard}={}) {
+  if(body.rotate!==undefined&&typeof body.rotate!=='boolean')fail('操作不正确。');
   const scope=await allowedScope(db,actor,body);
   if(scope.role==='platform')fail('平台密钥不提供读取或重置。',403);
-  const result=await ensureMaster(db,env,scope.tenantId,scope.storeId);
+  const result=await ensureMaster(db,env,scope.tenantId,scope.storeId,{}, {writeGuard});
   if(body.rotate){if(actor.role!=='platform'&&!(actor.role==='admin'&&scope.storeId))fail('请联系上级重置负责人码。',403);
     const row=await db.prepare('SELECT * FROM staff_accounts WHERE id=?').bind(result.account.id).first(),code=generateMasterCode(),cipher=await encryptCode(env,row,code);
-    await db.batch([db.prepare("UPDATE staff_accounts SET version=version+1,status='active',password_hash=NULL WHERE id=? AND version=?").bind(row.id,row.version),guard(db),db.prepare('UPDATE account_keys SET key_hash=?,key_cipher=?,created_at=? WHERE account_id=?').bind(await hashToken(code),cipher,now(),row.id),db.prepare('DELETE FROM account_sessions WHERE account_id=?').bind(row.id),audit(db,actor,'重置负责人码',row.id,scope.tenantId,scope.storeId)]);
+    await guardedAccountBatch(db,[...sessionGuards(db,writeGuard),db.prepare("UPDATE staff_accounts SET version=version+1,status='active',password_hash=NULL WHERE id=? AND version=?").bind(row.id,row.version),guard(db),db.prepare('UPDATE account_keys SET key_hash=?,key_cipher=?,created_at=? WHERE account_id=?').bind(await hashToken(code),cipher,now(),row.id),db.prepare('DELETE FROM account_sessions WHERE account_id=?').bind(row.id),audit(db,actor,'重置负责人码',row.id,scope.tenantId,scope.storeId)]);
     result.masterCode=code;
   }
   return result;
@@ -290,7 +298,7 @@ async function platformStoreImage(env,actor,params) {
   }
   return new Response(image.bytes,{headers:{'Content-Type':image.mime,'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Cross-Origin-Resource-Policy':'same-origin','Content-Security-Policy':"default-src 'none'; sandbox"}});
 }
-async function platformResetPassword(db,actor,body) {
+async function platformResetPassword(db,actor,body,{writeGuard}={}) {
   requirePlatformOwner(actor);
   const fields=['tenantId','storeId','accountId','version','password'];
   if(!body||Array.isArray(body)||typeof body!=='object'||Object.keys(body).length!==fields.length||Object.keys(body).some(key=>!fields.includes(key)))fail('重置密码字段不正确。');
@@ -304,6 +312,7 @@ async function platformResetPassword(db,actor,body) {
   const hashed=await passwordHash(body.password);
   try{
     await db.batch([
+      ...sessionGuards(db,writeGuard),
       db.prepare(`UPDATE staff_accounts SET password_hash=?,version=version+1 WHERE id=? AND tenant_id=? AND store_id IS ? AND role=? AND account_role='member' AND version=?
         AND NOT EXISTS(SELECT 1 FROM staff_account_archives x WHERE x.account_id=staff_accounts.id)
         AND EXISTS(SELECT 1 FROM staff_accounts p WHERE p.id=? AND p.role='platform' AND p.account_role='owner' AND p.tenant_id IS NULL AND p.store_id IS NULL AND p.status='active')
@@ -320,10 +329,10 @@ async function platformList(db,actor) {
   requirePlatform(actor);
   const rows=await db.prepare("SELECT t.id,t.name,o.plan,o.active,o.expires_on,NULL AS admin_limit,o.store_limit,a.name AS owner_name,a.contact,a.status AS owner_status,k.account_id AS has_master,(SELECT COUNT(*) FROM staff_accounts x WHERE x.tenant_id=t.id AND x.role='admin' AND x.account_role='member' AND x.status!='disabled') AS seats FROM tenants t LEFT JOIN organizations o ON o.tenant_id=t.id LEFT JOIN staff_accounts a ON a.tenant_id=t.id AND a.role='admin' AND a.account_role='owner' LEFT JOIN account_keys k ON k.account_id=a.id ORDER BY t.created_at DESC").all();return {kitchens:await withOrganizationAvatars(db,rows.results)};
 }
-async function editKitchen(db,actor,body) {
+async function editKitchen(db,actor,body,{writeGuard}={}) {
   requirePlatformOwner(actor);const id=text(body.tenantId||body.id,'中央厨房',160),org=await orgFor(db,id);if(!org)fail('中央厨房尚未开通。',404);const opts=settings(body),active=body.active===false?0:1;
   const details=body.ownerName?[db.prepare("UPDATE staff_accounts SET name=?,contact=? WHERE tenant_id=? AND role='admin' AND account_role='owner'").bind(text(body.ownerName,'负责人姓名'),text(body.contact,'联系方式',120,true),id)]:[];
-  await db.batch([db.prepare('UPDATE organizations SET plan=?,active=?,expires_on=?,admin_limit=3,store_limit=3 WHERE tenant_id=?').bind(opts.plan,active,opts.expires,id),...details,...(active?[]:[db.prepare('DELETE FROM account_sessions WHERE account_id IN (SELECT id FROM staff_accounts WHERE tenant_id=?)').bind(id)]),audit(db,actor,active?'更新客户配置':'停用中央厨房',id,id)]);return {ok:true};
+  await guardedAccountBatch(db,[...sessionGuards(db,writeGuard),db.prepare('UPDATE organizations SET plan=?,active=?,expires_on=?,admin_limit=3,store_limit=3 WHERE tenant_id=?').bind(opts.plan,active,opts.expires,id),...details,...(active?[]:[db.prepare('DELETE FROM account_sessions WHERE account_id IN (SELECT id FROM staff_accounts WHERE tenant_id=?)').bind(id)]),audit(db,actor,active?'更新客户配置':'停用中央厨房',id,id)]);return {ok:true};
 }
 async function issueSession(db,account,config) {
   const token=randomToken();await db.batch([db.prepare("INSERT INTO account_sessions(hash,account_id,expires,version) SELECT ?,id,?,version FROM staff_accounts WHERE id=? AND version=? AND status='active' AND NOT EXISTS(SELECT 1 FROM staff_account_archives x WHERE x.account_id=staff_accounts.id)").bind(await hashToken(token),now()+SESSION_AGE,account.id,account.version),guard(db),db.prepare('UPDATE staff_accounts SET last_login=? WHERE id=?').bind(now(),account.id)]);
@@ -354,7 +363,8 @@ async function authEndpoint(request,env,path,config) {
     const actor=await getIdentity(request,env);if(!actor||actor.accountRole!=='member')fail('请以管理员账号登录。',403);const row=await db.prepare('SELECT * FROM staff_accounts WHERE id=?').bind(actor.userId).first();
     if(typeof body.oldPassword!=='string'||body.oldPassword.length>128||!await passwordMatches(body.oldPassword,row.password_hash))fail('当前密码不正确。');
     const nextName=username(body.username),hashed=body.password?await passwordHash(body.password):row.password_hash,name=body.name===undefined?row.name:text(body.name,'姓名'),contact=body.contact===undefined?row.contact:text(body.contact,'联系方式',120,true);
-    try{await db.batch([db.prepare("UPDATE staff_accounts SET login_id=?,password_hash=?,name=?,contact=?,version=version+1 WHERE id=? AND version=? AND status='active' AND NOT EXISTS(SELECT 1 FROM staff_account_archives x WHERE x.account_id=staff_accounts.id)").bind(nextName,hashed,name,contact,row.id,row.version),guard(db),db.prepare('DELETE FROM account_sessions WHERE account_id=?').bind(row.id),audit(db,actor,'修改自己的登录信息',row.id)]);}catch(error){if(/login_id|staff_username_normalized/.test(error.message))fail('账号名已被使用。',409);if(/CHECK constraint/.test(error.message))fail('账号状态已变更，请重新登录。',409,'ACCOUNT_CHANGED');throw error;}
+    const writeGuard=await accountMutationGuard(request,env,actor);
+    try{await db.batch([...sessionGuards(db,writeGuard),db.prepare("UPDATE staff_accounts SET login_id=?,password_hash=?,name=?,contact=?,version=version+1 WHERE id=? AND version=? AND status='active' AND NOT EXISTS(SELECT 1 FROM staff_account_archives x WHERE x.account_id=staff_accounts.id)").bind(nextName,hashed,name,contact,row.id,row.version),guard(db),db.prepare('DELETE FROM account_sessions WHERE account_id=?').bind(row.id),audit(db,actor,'修改自己的登录信息',row.id)]);}catch(error){if(/login_id|staff_username_normalized/.test(error.message))fail('账号名已被使用。',409);if(/CHECK constraint/.test(error.message))fail('账号状态已变更，请重新登录。',409,'ACCOUNT_CHANGED');throw error;}
     return json({ok:true},200,{'Set-Cookie':cookie(config,'',0)});
   }
   fail('接口不存在。',404);
@@ -373,15 +383,16 @@ export async function handleAccounts(request,env) {
       if(path==='/api/team/audit'){if(actor.accountRole!=='owner')fail('仅负责人可查看。',403);const tenantId=actor.role==='platform'?url.searchParams.get('tenant')||null:actor.tenantId;const result=await env.DB.prepare(`SELECT actor_name,action,target_id,created_at FROM account_audit WHERE (? IS NULL OR tenant_id=?) ${actor.role==='store'?'AND store_id=?':''} ORDER BY created_at DESC LIMIT 100`).bind(tenantId,tenantId,...(actor.role==='store'?[actor.storeId]:[])).all();return json({events:result.results});}
     }
     if(request.method!=='POST')fail('请求方式不正确。',405);const body=await readMutation(request,config.origin);
-    if(path==='/api/platform/create')return json(await createKitchen(env.DB,env,actor,body),201);
-    if(path==='/api/platform/update')return json(await editKitchen(env.DB,actor,body));
-    if(path==='/api/platform/staff/password')return json(await platformResetPassword(env.DB,actor,body));
-    if(path==='/api/team/create')return json(await createStaff(env.DB,actor,body),201);
-    if(path==='/api/team/update')return json(await manageStaff(env.DB,actor,body));
-    if(path==='/api/team/delete')return json(await archiveStaff(env.DB,actor,body));
-    if(path==='/api/team/restore')return json(await archiveStaff(env.DB,actor,body,true));
-    if(path==='/api/team/master-key')return json(await masterKeyAction(env.DB,env,actor,body));
-    if(path==='/api/platform/upgrade-existing'){requirePlatformOwner(actor);return json(await migrateExistingOrganizations(env.DB,env));}
+    const options={writeGuard:await accountMutationGuard(request,env,actor)};
+    if(path==='/api/platform/create')return json(await createKitchen(env.DB,env,actor,body,options),201);
+    if(path==='/api/platform/update')return json(await editKitchen(env.DB,actor,body,options));
+    if(path==='/api/platform/staff/password')return json(await platformResetPassword(env.DB,actor,body,options));
+    if(path==='/api/team/create')return json(await createStaff(env.DB,actor,body,options),201);
+    if(path==='/api/team/update')return json(await manageStaff(env.DB,actor,body,options));
+    if(path==='/api/team/delete')return json(await archiveStaff(env.DB,actor,body,false,options));
+    if(path==='/api/team/restore')return json(await archiveStaff(env.DB,actor,body,true,options));
+    if(path==='/api/team/master-key')return json(await masterKeyAction(env.DB,env,actor,body,options));
+    if(path==='/api/platform/upgrade-existing'){requirePlatformOwner(actor);return json(await migrateExistingOrganizations(env.DB,env,options));}
     fail('接口不存在。',404);
   }catch(error){const status=error.status||500;if(status>=500)console.error(JSON.stringify({event:'account_error',path,code:error.code||'internal'}));return json({error:status<500?error.message:'账号服务暂时不可用，请稍后重试。',code:error.code},status);}
 }

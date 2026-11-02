@@ -52,6 +52,7 @@ test('Flow summary uses saved historic prices, delivered orders and explicit unk
   assert.equal(summary.stages.pending, 1);
   assert.equal(summary.excludedDemoOrders, 1);
   assert.equal(summary.allOrderHistoryCount, 4);
+  assert.match(summary.basis,/按配送日期筛选已送达订单/);
   const demo = await tools.execute('flow_business_summary', { includeDemo: true });
   assert.equal(demo.delivered.knownAmount, 1020);
   assert.equal(demo.delivered.orderCount, 3);
@@ -158,4 +159,35 @@ test('saved null optional metadata does not prevent indexing historical business
  assert.ok(result.total>0);assert.equal(result.complete,true);
  const doc=await withFixture(snapshot).execute('flow_get_record',{kind:'document',id:'d1'});assert.deepEqual(doc.data.totals,{});
  const cost=await withFixture(snapshot).execute('flow_get_record',{kind:'cost',id:'materialCosts:0'});assert.deepEqual(cost.data.provenance,{});
+});
+
+test('catalogue and order summaries do not resolve the unrelated quote cross product',async()=>{
+  const snapshot=fixture(),prices=snapshot.state.prices;let reads=0;
+  Object.defineProperty(snapshot.state,'prices',{get(){reads++;return prices;}});
+  const tools=withFixture(snapshot);
+  assert.equal((await tools.execute('flow_catalogue_summary')).total,1);
+  assert.equal((await tools.execute('flow_business_summary')).delivered.knownAmount,20);
+  assert.equal(reads,0);
+  assert.equal((await tools.execute('flow_search',{kind:'quote'})).total,1);
+  assert.ok(reads>0);
+});
+
+test('streamed quote search retains exact totals, ordering, pagination, deletion and derived prices',async()=>{
+  const snapshot=fixture();
+  snapshot.state.products=Array.from({length:12},(_,i)=>({id:'p'+i,name:'商品'+i,unit:'箱',saleUnits:[{unit:'箱',perBase:1},{unit:'袋',perBase:10}]}));
+  snapshot.state.stores=[{id:'s1',name:'门店甲'},{id:'s2',name:'门店乙',deletedAt:'2026-01-01'}];
+  snapshot.state.prices=Object.fromEntries(snapshot.state.stores.map(s=>[s.id,Object.fromEntries(snapshot.state.products.map(p=>[p.id,1000]))]));
+  snapshot.state.quoteMeta={};const tools=withFixture(snapshot);
+  const first=await tools.execute('flow_search',{kind:'quote',limit:5});assert.equal(first.total,24);assert.equal(first.nextOffset,5);assert.deepEqual(first.results.map(r=>r.id),['s1|p0|箱','s1|p0|袋','s1|p1|箱','s1|p1|袋','s1|p2|箱']);
+  const second=await tools.execute('flow_search',{kind:'quote',offset:5,limit:30,includeDeleted:true});assert.equal(second.total,48);assert.equal(second.results[0].id,'s1|p2|袋');assert.equal(second.nextOffset,35);
+  const matched=await tools.execute('flow_search',{kind:'quote',query:'门店乙 商品11',includeDeleted:true});assert.equal(matched.total,2);
+  const detail=await tools.execute('flow_get_record',{kind:'quote',id:'s1|p0|袋'});assert.equal(detail.data.price,100);assert.equal(detail.data.kind,'derived');
+  await assert.rejects(tools.execute('flow_get_record',{kind:'quote',id:'s1|p0|袋|extra'}),{status:404});
+  const all=await tools.execute('flow_search',{kind:'all',includeDeleted:true,limit:30,offset:45});const kinds=all.results.map(r=>r.kind);assert.ok(kinds.includes('cost'));assert.equal(kinds.at(-1),'cost');
+});
+
+test('legacy repeated sale-unit entries still produce one quote observation per unit',async()=>{
+  const snapshot=fixture();snapshot.state.products[0].saleUnits.push({unit:'袋',perBase:1});
+  const result=await withFixture(snapshot).execute('flow_search',{kind:'quote'});
+  assert.equal(result.total,1);assert.equal(result.results[0].id,'s1|p1|袋');
 });

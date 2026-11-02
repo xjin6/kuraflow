@@ -117,7 +117,7 @@ async function readBody(request,env) {
   const bytes=new Uint8Array(length);let offset=0;for(const part of parts){bytes.set(part,offset);offset+=part.length;}
   try{return JSON.parse(new TextDecoder().decode(bytes));}catch{fail('请求内容不正确。');}
 }
-async function saveAvatar(db,actor,kind,body) {
+async function saveAvatar(db,actor,kind,body,{writeGuard}={}) {
   const idKey=kind==='account'?'accountId':'tenantId';
   if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).length!==3||Object.keys(body).some(key=>![idKey,'image','version'].includes(key)))fail('头像字段不正确。');
   const id=identifier(body[idKey]);if(!Number.isSafeInteger(body.version)||body.version<0)fail('请刷新头像后重试。',409,'AVATAR_CHANGED');
@@ -125,21 +125,21 @@ async function saveAvatar(db,actor,kind,body) {
   const image=parseAvatarImage(body.image),stamp=Math.floor(Date.now()/1000),table=kind==='account'?'account_avatars':'organization_avatars',key=kind==='account'?'account_id':'tenant_id';
   // Recheck account status/scope and store existence inside the write, so a
   // disable or deletion racing validation cannot leave an unauthorized update.
-  const actorGuard="EXISTS(SELECT 1 FROM staff_accounts a WHERE a.id=? AND a.status='active' AND a.role=? AND a.account_role=? AND a.tenant_id IS ? AND a.store_id IS ? AND (a.role='platform' OR EXISTS(SELECT 1 FROM organizations o WHERE o.tenant_id=a.tenant_id AND o.active=1 AND (o.expires_on IS NULL OR o.expires_on>=?))))";
+  const actorGuard="EXISTS(SELECT 1 FROM staff_accounts a WHERE a.id=? AND a.version=? AND a.status='active' AND a.role=? AND a.account_role=? AND a.tenant_id IS ? AND a.store_id IS ? AND NOT EXISTS(SELECT 1 FROM staff_account_archives x WHERE x.account_id=a.id) AND (a.role='platform' OR EXISTS(SELECT 1 FROM organizations o WHERE o.tenant_id=a.tenant_id AND o.active=1 AND (o.expires_on IS NULL OR o.expires_on='' OR o.expires_on>=?))))";
   const targetGuard=kind==='account'?"EXISTS(SELECT 1 FROM staff_accounts t WHERE t.id=? AND t.tenant_id IS ? AND t.store_id IS ? AND t.role=? AND t.account_role=? AND NOT EXISTS(SELECT 1 FROM staff_account_archives x WHERE x.account_id=t.id)) AND (? IS NULL OR EXISTS(SELECT 1 FROM tenants z,json_each(z.core_json,'$.stores') s WHERE z.id=? AND json_extract(s.value,'$.id')=? AND COALESCE(json_extract(s.value,'$.deletedAt'),'')=''))":"EXISTS(SELECT 1 FROM tenants WHERE id=?)";
-  const actorParams=[actor.userId,actor.role,actor.accountRole,actor.tenantId??null,actor.storeId??null,new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Tokyo',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date())];
+  const actorParams=[actor.userId,actor.version??0,actor.role,actor.accountRole,actor.tenantId??null,actor.storeId??null,new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Tokyo',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date())];
   const targetParams=kind==='account'?[target.id,target.tenant_id,target.store_id,target.role,target.account_role,target.store_id,target.tenant_id,target.store_id]:[id];
   try{await db.batch([
-    db.prepare(`INSERT INTO ${table}(${key},mime,image,version,updated_at,updated_by) SELECT ?,?,?,1,?,? WHERE COALESCE((SELECT version FROM ${table} WHERE ${key}=?),0)=? AND ${actorGuard} AND ${targetGuard} ON CONFLICT(${key}) DO UPDATE SET mime=excluded.mime,image=excluded.image,version=${table}.version+1,updated_at=excluded.updated_at,updated_by=excluded.updated_by WHERE ${table}.version=?`).bind(id,image.mime,image.bytes?new Uint8Array(image.bytes).buffer:null,stamp,actor.userId,id,body.version,...actorParams,...targetParams,body.version),
+    db.prepare(`INSERT INTO ${table}(${key},mime,image,version,updated_at,updated_by) SELECT ?,?,?,1,?,? WHERE COALESCE((SELECT version FROM ${table} WHERE ${key}=?),0)=? AND ${actorGuard} AND ${targetGuard}${writeGuard?' AND ('+writeGuard.sql+')':''} ON CONFLICT(${key}) DO UPDATE SET mime=excluded.mime,image=excluded.image,version=${table}.version+1,updated_at=excluded.updated_at,updated_by=excluded.updated_by WHERE ${table}.version=?`).bind(id,image.mime,image.bytes?new Uint8Array(image.bytes).buffer:null,stamp,actor.userId,id,body.version,...actorParams,...targetParams,...(writeGuard?.params||[]),body.version),
     db.prepare('INSERT INTO auth_atomic_guard(id,ok) VALUES(1,CASE WHEN changes()=1 THEN 1 ELSE 0 END) ON CONFLICT(id) DO UPDATE SET ok=excluded.ok'),
     db.prepare('INSERT INTO account_audit(id,tenant_id,store_id,actor_id,actor_name,action,target_id,created_at) VALUES(?,?,?,?,?,?,?,?)').bind(crypto.randomUUID(),kind==='account'?target.tenant_id:id,kind==='account'?target.store_id:null,actor.userId,actor.displayName||'',kind==='account'?'更新个人头像':'更新厨房头像',id,stamp),
   ]);}catch(error){if(/CHECK constraint/.test(error.message))fail('头像或账号已变更，请刷新后重试。',409,'AVATAR_CHANGED');throw error;}
   const updated=metadata(kind,id,{version:body.version+1,has_image:image.bytes?1:0});
   return kind==='account'?{ok:true,account:{id,...updated}}:{ok:true,organization:{tenantId:id,...updated}};
 }
-export async function handleAvatars(request,env,actor) {
+export async function handleAvatars(request,env,actor,options={}) {
   const url=new URL(request.url),path=url.pathname;
   if(request.method==='GET'&&(path==='/api/account-avatar'||path==='/api/organization-avatar'))return readAvatar(env.DB,actor,path==='/api/account-avatar'?'account':'organization',identifier(url.searchParams.get(path==='/api/account-avatar'?'account':'tenant')));
-  if(request.method==='POST'&&(path==='/api/team/avatar'||path==='/api/organization/avatar'))return Response.json(await saveAvatar(env.DB,actor,path==='/api/team/avatar'?'account':'organization',await readBody(request,env)),{headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
+  if(request.method==='POST'&&(path==='/api/team/avatar'||path==='/api/organization/avatar'))return Response.json(await saveAvatar(env.DB,actor,path==='/api/team/avatar'?'account':'organization',await readBody(request,env),options),{headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
   fail('请求方式不正确。',405);
 }

@@ -42,6 +42,8 @@ npm run test:flow
 
 `test:flow` 包含本地 Flow runtime 测试。历史手动检查脚本不在这些自动测试命令里；不要批量执行 `scripts/legacy/`，其中包含真实发布和迁移操作。
 
+模型和依赖初始目录的界面测试使用 `tests/fixtures/business-seed.mjs` 的合成记录，通过测试内构建别名加载实际业务模型，不依赖开发者的真实客户目录。其余测试可在 `setup:local` 创建的空种子环境运行；不需要复制私有客户资料来执行测试。
+
 `dist-cloud/` 和 `dist-worker/` 保留为生成目录，`.wrangler/` 保留本地 Wrangler 状态。已有账号开发数据仍位于 `private-preview/accounts-runtime/`，密钥位置和业务 localStorage 键没有变化。
 
 ## 静态 URL 与私有数据

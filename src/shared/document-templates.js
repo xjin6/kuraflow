@@ -1,0 +1,37 @@
+// Stable values are persisted with assisted-entry orders; labels are UI-only.
+export const DOCUMENT_TEMPLATES = Object.freeze([
+  {id:'general',label:'通用模板'},
+  {id:'beverage-split',label:'饮品拆分模板'},
+]);
+export const isDocumentTemplate = value => DOCUMENT_TEMPLATES.some(template=>template.id===value);
+export const documentTemplate = value => isDocumentTemplate(value)?value:'general';
+
+const round=value=>Math.round((Number(value)+Number.EPSILON)*100)/100;
+
+/** Partition saved settlement lines, retaining each line's price and tax rounding. */
+export function documentRecords(record,template='general') {
+  if(!isDocumentTemplate(template))throw new Error('请选择有效的纳品书模板。');
+  if(template==='general')return [{kind:'general',label:'通用模板',record}];
+  const partitions=[
+    {kind:'beverages',label:'饮品',lines:record.lines.filter(line=>line.category==='饮品')},
+    {kind:'other',label:'其他商品',lines:record.lines.filter(line=>line.category!=='饮品')},
+  ].filter(group=>group.lines.length);
+  // Freight belongs to only one document: the other-goods sheet, or the sole sheet.
+  const freightOwner=partitions.find(group=>group.kind==='other')||partitions[0];
+  return partitions.map(group=>{
+    const lines=group.lines.map((line,index)=>({...line,index:index+1}));
+    const sum=key=>round(lines.reduce((total,line)=>total+(line[key]??0),0));
+    const taxUnknown=lines.filter(line=>line.tax===null).length;
+    const shipping=group===freightOwner?record.shipping:0,shippingTax=group===freightOwner?record.shippingTax:0;
+    return {kind:group.kind,label:group.label,record:{...record,lines,
+      documentGroup:group.kind,
+      unpriced:lines.filter(line=>line.price===null).length,taxUnknown,
+      amount:sum('total'),net:taxUnknown?null:sum('net'),tax:taxUnknown?null:sum('tax'),gross:taxUnknown?null:sum('gross'),
+      shipping,shippingTax,
+      taxGroups:[...new Set(lines.filter(line=>line.tax!==null).map(line=>line.taxRate))].sort((a,b)=>a-b).map(rate=>({rate,
+        net:round(lines.filter(line=>line.taxRate===rate).reduce((total,line)=>total+line.net,0)),
+        tax:round(lines.filter(line=>line.taxRate===rate).reduce((total,line)=>total+line.tax,0)),
+      })),
+    }};
+  });
+}

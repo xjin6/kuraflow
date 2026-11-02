@@ -18,7 +18,8 @@ export async function cloudRequest(path, body, options = {}) {
       ...(body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
       ...options,
     });
-  } catch {
+  } catch (error) {
+    if (options.signal?.aborted) throw options.signal.reason || error;
     throw new Error('网络连接中断，请检查网络后重试。');
   }
   let data;
@@ -83,6 +84,15 @@ export function createCloudModel(session) {
   model.reset = () => { throw new Error('线上业务数据不能恢复为演示数据。'); };
   const keys = new Map(), pending = new Map();
   let queue = Promise.resolve();
+  model.confirmDispatchOrder=body=>{
+    model.pending++;
+    // Assisted entry and ordinary commands update the same business snapshot.
+    // Queue both so a slower earlier response cannot overwrite a newer one.
+    const operation=queue.catch(()=>{}).then(async()=>{
+      const data=await cloudRequest('/api/flow/dispatch/confirm',body);if(!data.result?.id)throw new Error('服务器响应未完整接收，请重试。');if(data.state)apply(data.state);model.revision=data.revision??model.revision;model.save();window.dispatchEvent(new CustomEvent('kuraflow-notifications-changed'));return data.result;
+    }).finally(()=>{model.pending--;});
+    queue=operation;return operation;
+  };
   model.command = (type, args, extra = {}) => {
     // Reuse the key on a network retry so one click cannot create two orders.
     const fingerprint = JSON.stringify({ type, args, ...extra });

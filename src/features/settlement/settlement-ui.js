@@ -1,5 +1,7 @@
+import {openPDFPrintWindow} from '../../ui/pdf-print.js';
 import {t, tx, ta, setI18nText} from "../../i18n/index.js";
 import { orderMonth, orderSettlement, settlementOrders, settlementSummary, monthlySettlement } from '../../shared/settlement-data.js';
+import {documentRecords,documentTemplate} from '../../shared/document-templates.js';
 
 export function createSettlementUI(ctx) {
   const { model, ui, escape:esc, money, button, icon, modal, activeStore, storeAvatar, company } = ctx;
@@ -49,8 +51,10 @@ export function createSettlementUI(ctx) {
     modal(tx("订单结算"),`<div class="document-detail settlement-detail"><div class="settlement-detail-header"><div><h3>${esc(store.name)}</h3><p>${esc((store.address || t("地址待填写")))}</p><p>${esc([store.contact,store.phone].filter(Boolean).join(' · '))}</p></div><div>${stateBadge(order)}<p>${esc(record.id)}</p><p>${tx("配送日期 {0}", [esc(order.deliveryDate)])}</p></div></div><div class="table-scroll"><table><thead><tr><th>${tx("商品 / 规格")}</th><th class="align-right">${tx("数量")}</th><th>${tx("单位")}</th><th class="align-right">${tx("单价")}</th><th class="align-right">${tx("金额")}</th></tr></thead><tbody>${lines.map(line=>`<tr><td>${esc(line.name)}<span class="cell-secondary">${esc(line.spec)}</span></td><td class="align-right">${line.qty}</td><td>${tx(line.unit)}</td><td class="align-right">${price(line.price)}</td><td class="align-right">${price(line.total)}</td></tr>`).join('')}</tbody></table></div><dl class="settlement-totals"><div><dt>${(record.unpriced ? tx("已知货品金额") : tx("货品金额"))}</dt><dd>${money(record.amount)}</dd></div><div><dt>${tx("税额")}</dt><dd>${price(record.tax)}</dd></div><div><dt>${tx("含税货品金额")}</dt><dd>${price(record.gross)}</dd></div><div><dt>${tx("运费")}</dt><dd>${(record.shipping===null ? tx("未录入") : money(record.shipping))}</dd></div></dl>${(record.unpriced||record.taxUnknown ? `<p class="settlement-note">${(record.unpriced ? tx("{0} 项单价待确认。", [record.unpriced]) : '')}${(record.taxUnknown ? tx("税口径未确认的项目未计入含税合计。") : '')}</p>` : '')}</div>`,button(tx("关闭"),'close','secondary')+button(tx("导出 PDF"),'order-pdf','primary',`data-id="${esc(id)}"`,'download'));
   }
   async function exportPDF(id, el) {
-    return exportRecord(recordFor(id),el);
+    const record=recordFor(id);
+    return exportRecords(documentRecords(record,documentTemplate(record.order.entrySource?.documentTemplate)),el);
   }
+  const pdfFilename=(record,label='')=>`${record.store.name}_${record.order.deliveryDate}_${record.id}${label?'_'+label:''}_纳品书.pdf`;
   async function exportRecord(record,el,filename='') {
     if(ui.role==='client'&&record.store.id!==activeStore().id)throw new Error('无法查看该订单。');
     record={...record,issuer:{...issuer(),...record.issuer}};
@@ -63,6 +67,38 @@ export function createSettlementUI(ctx) {
       ctx.download((filename||`${record.store.name}_${record.order.deliveryDate}_${record.id}_纳品书.pdf`).replace(/[\\/:*?"<>|]/g,'_'),bytes,'application/pdf');
       ctx.toast('PDF 已导出。');
     } finally { if(el.isConnected){el.disabled=false;el.innerHTML=original;} }
+  }
+  async function exportRecords(entries,el) {
+    if(!Array.isArray(entries)||!entries.length||entries.length>2)throw new Error('无法查看该订单。');
+    if(ui.role==='client'&&entries.some(({record})=>record.store.id!==activeStore().id))throw new Error('无法查看该订单。');
+    if(entries.length===1){const {record,kind,label}=entries[0];return exportRecord(record,el,pdfFilename(record,kind==='general'?'':t(label)));}
+    const original=el.innerHTML;el.disabled=true;setI18nText(el,()=>t('生成中…'),'textContent');
+    try {
+      const {createOrderPDF}=await import('./order-pdf.js');
+      const {zipSync}=await import('../../../public/vendor/zip-engine.js');
+      const profile=ctx.getDocumentProfile?(await ctx.getDocumentProfile()).issuer:null,files=Object.create(null);
+      // Build both documents before starting a single download. Mobile browsers
+      // may block a second automatic download; partial generation downloads none.
+      for(const {record,label} of entries){
+        const value={...record,issuer:profile||{...issuer(),...record.issuer}};
+        files[pdfFilename(value,t(label)).replace(/[\\/:*?"<>|]/g,'_')]=await createOrderPDF(value);
+      }
+      const record=entries[0].record,filename=`${record.store.name}_${record.order.deliveryDate}_${record.id}_纳品书.zip`.replace(/[\\/:*?"<>|]/g,'_');
+      ctx.download(filename,zipSync(files,{level:0}),'application/zip');ctx.toast('纳品书已导出。');
+    }finally{if(el.isConnected){el.disabled=false;el.innerHTML=original;}}
+  }
+  async function printRecords(entries,el) {
+    if(!Array.isArray(entries)||!entries.length||entries.length>2)throw new Error('无法查看该订单。');
+    if(ui.role==='client'&&entries.some(({record})=>record.store.id!==activeStore().id))throw new Error('无法查看该订单。');
+    const job=(ctx.openPrintWindow||openPDFPrintWindow)(),original=el.innerHTML;
+    el.disabled=true;setI18nText(el,()=>t('生成中…'),'textContent');
+    try{
+      const {createOrderPDF}=await import('./order-pdf.js');
+      const profile=ctx.getDocumentProfile?(await ctx.getDocumentProfile()).issuer:null,pdfs=[];
+      for(const {record} of entries)pdfs.push(await createOrderPDF({...record,issuer:profile||{...issuer(),...record.issuer}}));
+      await job.show(pdfs);
+    }catch(error){job.fail(error);if(error.name!=='AbortError')throw error;}
+    finally{if(el.isConnected){el.disabled=false;el.innerHTML=original;}}
   }
   async function handleAction(action,el) {
     if(action==='store-settlement') {
@@ -83,5 +119,5 @@ export function createSettlementUI(ctx) {
     if(input.id==='settlement-demo')ui.settlementDemo=input.checked;
     updateURL();ctx.render();return true;
   }
-  return {page,handleAction,handleChange,exportRecord};
+  return {page,handleAction,handleChange,exportRecord,exportRecords,printRecords};
 }

@@ -77,7 +77,7 @@ export async function getDocumentProfile(db, principal) {
   return { version: row.revision, issuer };
 }
 
-export async function saveDocumentProfile(db, principal, body) {
+export async function saveDocumentProfile(db, principal, body, { writeGuard } = {}) {
   scope(principal, true);
   if (!object(body) || Object.keys(body).some(key => !['version', 'issuer'].includes(key))
     || !Number.isSafeInteger(body.version) || body.version < 0) fail('纳品书信息版本不正确。');
@@ -94,17 +94,25 @@ export async function saveDocumentProfile(db, principal, body) {
   const guardId = crypto.randomUUID();
   try {
     await db.batch([
+      // Supplied by the authenticated Worker route, never by the request body.
+      // Keep authorization and revision checks in the same atomic write.
       db.prepare(`UPDATE tenants SET core_json=?,revision=revision+1 WHERE id=? AND revision=?
-        AND (? IS NULL OR EXISTS(SELECT 1 FROM media_files WHERE id=? AND tenant_id=? AND mime IN ('image/png','image/jpeg')))`)
-        .bind(coreJSON, principal.tenantId, body.version, issuer.sealUrl || null, issuer.sealUrl?.split('/').at(-1) || null, principal.tenantId),
+        AND (? IS NULL OR EXISTS(SELECT 1 FROM media_files WHERE id=? AND tenant_id=? AND mime IN ('image/png','image/jpeg')))`
+        + (writeGuard ? ' AND (' + writeGuard.sql + ')' : ''))
+        .bind(coreJSON, principal.tenantId, body.version, issuer.sealUrl || null, issuer.sealUrl?.split('/').at(-1) || null, principal.tenantId, ...(writeGuard?.params || [])),
       db.prepare('INSERT INTO business_write_assertion(id,ok) VALUES (?,changes())').bind(guardId),
       db.prepare('INSERT INTO business_audit_log(id,tenant_id,user_id,command,entity_id,revision,created_at) VALUES (?,?,?,?,?,?,?)')
         .bind(crypto.randomUUID(), principal.tenantId, principal.userId, 'updateDocumentProfile', principal.tenantId, body.version + 1, new Date().toISOString()),
       db.prepare('DELETE FROM business_write_assertion WHERE id=?').bind(guardId),
     ]);
   } catch (error) {
-    if (/business_revision_conflict/.test(String(error.message)))
+    if (/business_revision_conflict/.test(String(error.message))) {
+      if (writeGuard) {
+        const current = await db.prepare('SELECT (' + writeGuard.sql + ') AS allowed').bind(...writeGuard.params).first();
+        if (!current?.allowed) fail('登录状态已变更，请重新登录。', 401, 'ACCOUNT_CHANGED');
+      }
       fail('公司资料已更新，请刷新后重试。', 409, 'DOCUMENT_PROFILE_CONFLICT');
+    }
     throw error;
   }
   return { version: body.version + 1, issuer };

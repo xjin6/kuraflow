@@ -4,6 +4,7 @@ import {
 } from './business-data.js';
 import { isLegacyShortageNote, isPackingShortage, packingLineDone } from './notification-domain.js';
 import { resolveUnitPrice } from './unit-pricing.js';
+import {dispatchPrice} from './dispatch-price.js';
 
 export const DEMO_DATE = '2026-10-08';
 export const STORAGE_KEY = 'kuraflow-business-preview-v2';
@@ -622,8 +623,11 @@ export class KitchenModel {
   orderTax(order) {
     if (!this.orderTaxKnown(order)) return null;
     return roundMoney(order.items.reduce((sum, item) => {
-      const amount = item.qty * item.price;
-      return sum + (item.taxBasis === 'exclusive' ? amount * item.taxRate : amount - amount / (1 + item.taxRate));
+      const amount = roundMoney(item.qty * item.price);
+      // Match the settled/PDF line arithmetic; rounding only the final tax
+      // sum can disagree with the sum of the already-rounded line taxes.
+      const tax = roundMoney(item.taxBasis === 'exclusive' ? amount * item.taxRate : amount - amount / (1 + item.taxRate));
+      return sum + tax;
     }, 0));
   }
   status(order) { return order.stage; }
@@ -750,9 +754,25 @@ export class KitchenModel {
   }
 
   submitOrder(storeId, cart, deliveryDate = DEMO_DATE, note = '', units = this.state.cartUnits || {}) {
+    return this.buildOrder(storeId,cart,deliveryDate,note,units,false);
+  }
+
+  createDispatchOrder(storeId,cart,deliveryDate,note,units,source) {
+    const overrides=source?.priceOverrides??{};
+    if(!overrides||typeof overrides!=='object'||Array.isArray(overrides))throw new Error('请填写有效单价，最多两位小数。');
+    for(const [id,price] of Object.entries(overrides)){
+      if(!Object.hasOwn(cart,id)||!(Number(cart[id])>0))throw new Error('本次单价包含未选择的商品。');
+      dispatchPrice(price);
+    }
+    const order=this.buildOrder(storeId,cart,deliveryDate,note,units,true,overrides);
+    order.entrySource=clone(source);order.origin='assisted_entry';
+    this.save();return order;
+  }
+
+  buildOrder(storeId, cart, deliveryDate, note, units, allowPastDate, priceOverrides={}) {
     if (!this.getStore(storeId) || this.getStore(storeId).deletedAt) throw new Error('请选择有效的门店。');
     if (!isDate(deliveryDate)) throw new Error('请选择有效的配送日期。');
-    if (deliveryDate < DEMO_DATE) throw new Error('配送日期不能早于今日。');
+    if (!allowPastDate && deliveryDate < DEMO_DATE) throw new Error('配送日期不能早于今日。');
     if (!cart || typeof cart !== 'object' || Array.isArray(cart)) throw new Error('订货单格式不正确。');
     const items = [];
     for (const [productId, rawQty] of Object.entries(cart)) {
@@ -767,7 +787,8 @@ export class KitchenModel {
       const baseQty = roundQuantity(qty / factor, product.unit);
       if (baseQty <= 0) throw new Error('订购数量过小，无法按当前库存精度换算。');
       const quote = this.getUnitQuote(storeId, productId, unit);
-      if (quote.price === null) throw new Error(`${product.name}尚未报价，请联系管理员确认价格后再订购。`);
+      const price=Object.hasOwn(priceOverrides,productId)?dispatchPrice(priceOverrides[productId]):quote.price;
+      if (price === null) throw new Error(`${product.name}尚未报价，请联系管理员确认价格后再订购。`);
       const stock = this.getStock(productId);
       if (stock !== null && baseQty > stock + this.inventoryTolerance(productId, baseQty, stock)) throw new Error(`${product.name}库存不足，目前可订 ${stock} ${product.unit}。`);
       if (stock !== null && roundQuantity(Math.max(0, stock - baseQty), product.unit) >= stock) throw new Error('订购数量过小，无法按当前库存精度换算。');
@@ -775,7 +796,8 @@ export class KitchenModel {
       if (orderable !== null && baseQty > orderable + this.inventoryTolerance(productId, baseQty, orderable)) {
         throw new Error(`${product.name}超出门店可订库存，目前可订 ${orderable} ${product.unit}。`);
       }
-      items.push({ productId, qty, price: quote.price, packedQty: 0, unit, baseQty, perBase: factor,
+      items.push({ productId, productName:product.name, spec:product.spec||'', category:product.category||'',
+        qty, price, packedQty: 0, unit, baseQty, perBase: factor,
         taxBasis: quote.taxBasis, taxRate: quote.taxRate, quoteSource: quote.source, quoteKind: quote.kind });
     }
     if (!items.length) throw new Error('请先选择需要订购的商品。');
@@ -1001,6 +1023,7 @@ export class KitchenModel {
   setStock(productId, rawQty) {
     const product = this.getProduct(productId);
     if (!product) throw new Error('商品不存在。');
+    if (product.stockUnlimited && isBlank(rawQty)) throw new Error('从无限库存改为有限库存时，请填写当前盘点总量。');
     const qty = this.inventoryQuantity(product, rawQty, '可订库存');
     const allocated = this.getAllocatedQty(productId);
     if (qty !== null && qty < allocated - this.inventoryTolerance(productId, qty, allocated)) throw new Error(`公司可订库存不能少于门店已分配库存 ${allocated} ${product.unit}。`);

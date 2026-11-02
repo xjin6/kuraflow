@@ -1,6 +1,22 @@
 import assert from 'node:assert/strict';
-import { DEMO_DATE, STORAGE_KEY, KitchenModel, products, stores, money, normalizeStoreAccessCode } from '../src/shared/data.js';
-import { materialDocuments, exampleOrderLines } from '../src/shared/business-data.js';
+import {fileURLToPath} from 'node:url';
+import {build} from 'esbuild';
+import {materialDocuments,exampleOrderLines} from './fixtures/business-seed.mjs';
+
+// Bundle the real model against committed synthetic seed records. A fresh
+// checkout and a developer's private catalogue must run identical invariants.
+const fixturePath=fileURLToPath(new URL('./fixtures/business-seed.mjs',import.meta.url));
+const modelBundle=await build({
+  entryPoints:[fileURLToPath(new URL('../src/shared/data.js',import.meta.url))],
+  bundle:true,write:false,format:'esm',platform:'node',metafile:true,logLevel:'silent',
+  plugins:[{name:'synthetic-business-seed',setup(builder){
+    builder.onResolve({filter:/business-data\.js$/},()=>({path:fixturePath}));
+  }}],
+});
+assert.ok(!Object.keys(modelBundle.metafile.inputs).some(input=>input.includes('private-preview')),'Model tests must not read private business seeds.');
+const {DEMO_DATE,STORAGE_KEY,KitchenModel,products,stores,money,normalizeStoreAccessCode}=await import(
+  'data:text/javascript;base64,'+Buffer.from(modelBundle.outputFiles[0].text).toString('base64')
+);
 
 const originalStorageDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
 const memory = new Map();
@@ -20,7 +36,7 @@ const setup = () => {
 const test = (name, run) => { run(); passed += 1; console.log(`✓ ${name}`); };
 
 try {
-  test('the preview loads actual products, read-only documents and exactly one marked example order', () => {
+  test('the preview loads synthetic products, read-only documents and exactly one marked example order', () => {
     const model = fresh();
     assert.equal(model.state.version, 2);
     assert.equal(model.getProducts().length, products.length);

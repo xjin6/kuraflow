@@ -1,4 +1,5 @@
 import {createAttachmentStore,attachmentContext} from './flow-attachments.js';
+import {handleDispatch} from './dispatch-service.js';
 import {cleanAttachmentRefs} from '../src/shared/flow-attachment-data.js';
 import {getIdentity} from './accounts.js';
 import {createFlowDataContext, flowToolDefinitions, runFlowTool} from './flow-tools.js';
@@ -6,7 +7,7 @@ import {buildFlowSystemPrompt} from './flow-prompt.js';
 import {createFlowStore} from './flow-store.js';
 import {createFlowProvider} from './flow-provider.js';
 import {flowVisualTool} from './flow-content.js';
-import {getPrincipalFlowPolicy} from './portal-features.js';
+import {getPrincipalFlowPolicy,getDispatchPolicy} from './portal-features.js';
 import {assertFlowScope,flowStorageScope} from './flow-scope.js';
 import {createFlowActions,FLOW_WRITE_TOOLS,FLOW_ADDRESS_TOOL,FLOW_REQUEST_ID,isFlowWriteTool,findFlowAddresses} from './flow-actions.js';
 
@@ -108,23 +109,33 @@ export async function handleFlow(request, env, ctx, {identity=getIdentity,store,
     store ||= createFlowStore(env);
     provider ||= createFlowProvider({store});
     if(url.pathname==='/api/flow/provider'||url.pathname.startsWith('/api/flow/auth/'))fail('Flow 由平台统一配置。',403);
-    const policy=await getPolicy(env,principal);
-    if(request.method==='GET'&&url.pathname==='/api/flow/status') {
-      if(!policy.enabled)return json(managementStatus(policy));
+    const dispatchRequest=url.pathname.startsWith('/api/flow/dispatch/');
+    if(dispatchRequest&&principal.role!=='admin')fail('开货纳品仅供管理端使用。',403);
+    const readPolicy=dispatchRequest?getDispatchPolicy:getPolicy;
+    const policy=await readPolicy(env,principal);
+    if(request.method==='GET'&&url.pathname===(dispatchRequest?'/api/flow/dispatch/status':'/api/flow/status')) {
+      if(!policy.enabled)return json({...managementStatus(policy),...(dispatchRequest?{message:'开货纳品未开启，请联系平台。'}:{})});
       const connection=await provider.status(principal);
       return json(managementStatus(policy,connection));
     }
+    if(dispatchRequest&&!policy.enabled)fail('开货纳品未开启，请联系平台。',403);
     assertEnabled(policy);
     const attachmentStore=createAttachmentStore(env);
-    const attachmentRoute=/^\/api\/flow\/attachments\/([a-f0-9-]{36})(?:\/parts\/(\d+))?$/.exec(url.pathname);
-    if(request.method==='POST'&&url.pathname==='/api/flow/attachments') {
+    const dispatchRoute=/^\/api\/flow\/dispatch\/(recognize|confirm)$/.exec(url.pathname);
+    if(dispatchRoute) {
+      if(request.method!=='POST')fail('接口不存在。',404);
+      return json(await handleDispatch({kind:dispatchRoute[1],request,env,principal,identity,store,provider,getPolicy:readPolicy,attachmentStore,body:await readBody(request,200000)}));
+    }
+    const attachmentPrefix=dispatchRequest?'/api/flow/dispatch/attachments':'/api/flow/attachments';
+    const attachmentRoute=new RegExp('^'+attachmentPrefix+'/([a-f0-9-]{36})(?:/parts/(\\d+))?$').exec(url.pathname);
+    if(request.method==='POST'&&url.pathname===attachmentPrefix) {
       const body=await readBody(request,1600000),attachment=await attachmentStore.put(principal,body);
-      assertEnabled(await getPolicy(env,principal));return json({attachment});
+      assertEnabled(await readPolicy(env,principal));return json({attachment});
     }
     if(request.method==='GET'&&attachmentRoute){
       const record=await attachmentStore.get(principal,attachmentRoute[1]);
       if(attachmentRoute[2]!==undefined){const image=record.parts[Number(attachmentRoute[2])]?.image;if(!image)fail('未找到附件图片。',404);return new Response(Uint8Array.from(atob(image.data),c=>c.charCodeAt(0)),{headers:{...securityHeaders,'Content-Type':image.mimeType,'Content-Security-Policy':"default-src 'none'; sandbox"}});}
-      return json({attachment:{id:record.id,name:record.name,kind:record.kind,pages:record.pages},parts:record.parts.map((part,i)=>({label:part.label,text:part.text,...(part.image?{imageUrl:'/api/flow/attachments/'+record.id+'/parts/'+i}:{})}))});
+      return json({attachment:{id:record.id,name:record.name,kind:record.kind,pages:record.pages},parts:record.parts.map((part,i)=>({label:part.label,text:part.text,...(part.image?{imageUrl:attachmentPrefix+'/'+record.id+'/parts/'+i}:{})}))});
     }
     const actionRoute=/^\/api\/flow\/actions\/([a-f0-9-]{36})(?:\/(confirm|cancel))?$/.exec(url.pathname);
     if(actionRoute) {

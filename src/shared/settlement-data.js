@@ -14,7 +14,7 @@ export function orderSettlement(model, order, issuer = {}) {
     const rate = taxKnown ? Number(line.taxRate) : null;
     const tax = !taxKnown ? null : roundAmount(line.taxBasis === 'inclusive' ? total - total / (1 + rate) : total * rate);
     return { index:index + 1, productId:line.productId, name:line.productName || product.name || line.productId,
-      spec:line.spec || product.spec || '', unit:line.unit || product.unit || '', qty, packedQty:Number(line.packedQty || 0), price, total,
+      spec:line.spec ?? product.spec ?? '', category:line.category ?? product.category ?? '', unit:line.unit || product.unit || '', qty, packedQty:Number(line.packedQty || 0), price, total,
       taxBasis:line.taxBasis || 'unspecified', taxRate:rate, tax,
       net:taxKnown ? roundAmount(line.taxBasis === 'inclusive' ? total - tax : total) : null,
       gross:taxKnown ? roundAmount(line.taxBasis === 'exclusive' ? total + tax : total) : null };

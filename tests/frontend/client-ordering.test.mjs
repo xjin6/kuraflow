@@ -25,7 +25,7 @@ function fixture(t,description=''){
  d.addEventListener('click',e=>{const el=e.target.closest('[data-action]');if(el)business.handleAction(el.dataset.action,el);});
  const flush=()=>{const pending=[...frames.values()];frames.clear();pending.forEach(cb=>cb());};
  t.after(()=>{w.close();assert.deepEqual(errors,[]);});
- return {w,d,ui,business,ctx,flush,scrolls};
+ return {w,d,ui,model,business,ctx,flush,scrolls};
 }
 
 test('switching a scrolled category aligns the new list below the sticky header and filters',t=>{
@@ -56,4 +56,19 @@ test('unit popup stays compact and keyboard-operable while normal selects keep t
  trigger.dispatchEvent(new w.KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}));trigger.dispatchEvent(new w.KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
  assert.equal(d.querySelector('.sale-unit-select').value,'箱');assert.equal(d.querySelector('.ui-select-menu'),null);
  d.querySelector('#normal').parentElement.querySelector('.ui-select-trigger').click();assert.equal(d.querySelector('.ui-select-menu').style.width,'180px');assert.equal(d.querySelector('.ui-select-menu-unit'),null);
+});
+
+test('leaving unlimited stock asks for a current count and never labels a blank value as uncounted',async t=>{
+ const {d,ui,model,business}=fixture(t);ui.role='admin';model.getProduct('p1').stockUnlimited=true;
+ d.querySelector('main').innerHTML='<div data-catalogue-row="p1"><div class="inventory-display"><button data-id="p1" data-kind="warehouse" data-store="s1"></button></div></div>';
+ await business.handleAction('edit-inventory-cell',d.querySelector('.inventory-display button'));
+ const form=d.querySelector('.inventory-editor'),toggle=form.elements.unlimited;
+ assert.equal(form.elements.quantity.disabled,true);assert.equal(form.elements.quantity.required,false);
+ toggle.checked=false;business.handleInlineChange(toggle);
+ assert.equal(form.elements.quantity.disabled,false);assert.equal(form.elements.quantity.required,true);
+ assert.match(form.querySelector('[data-inventory-conversion]').textContent,/从无限库存改为有限库存时，请填写当前盘点总量/);
+ assert.doesNotMatch(form.querySelector('[data-inventory-conversion]').textContent,/留空表示未盘点/);
+ form.elements.quantity.value='';business.handleInlineChange(form.elements.quantity);
+ assert.equal(form.elements.quantity.required,true);
+ toggle.checked=true;business.handleInlineChange(toggle);assert.equal(form.elements.quantity.required,false);
 });
