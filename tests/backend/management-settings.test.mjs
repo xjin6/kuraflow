@@ -42,6 +42,29 @@ test('plan membership and price versions reject stale concurrent changes; store 
  for(const [name,args] of [['createQuotePlan',['非法方案']],['setProductCost',['p1',1,0]],['enableUnlimitedStock',['p1']],['setStoreQuotePlan',['s1',null,1]],['reorderManualTasks',[[],0]]])await assert.rejects(h.command(name,args,h.store),{status:403});
 });
 
+test('plan product availability is durable, preserves quotes and history, and blocks new orders until restored',async()=>{
+ const h=await fixture(),plan=(await h.command('createQuotePlan',['可用性方案'])).result;
+ await h.command('setQuotePlanPrice',[plan.id,'p1','袋',{price:120,taxBasis:'exclusive',taxRate:0},1]);await h.command('setStoreQuotePlan',['s1',plan.id,0]);
+ const first=(await h.command('submitOrder',['s1',{p1:1},tokyoToday(),''],h.store)).result;
+ const before=await h.read(),savedPlan=before.quotePlans.find(p=>p.id===plan.id),savedQuotes=structuredClone(savedPlan.quotes);
+ const command={type:'setQuotePlanProductAvailability',args:[plan.id,'p1',false,savedPlan.version],idempotencyKey:crypto.randomUUID()};
+ await executeCommand(db,h.principal,command);const stopped=await h.read();assert.equal(stopped.quotePlans[0].productAvailability.p1,false);assert.deepEqual(stopped.quotePlans[0].quotes,savedQuotes);assert.deepEqual(stopped.inventory,before.inventory);assert.deepEqual(stopped.orders,before.orders);
+ assert.equal((await getState(db,h.store)).state.products.some(p=>p.id==='p1'&&!p.catalogueHidden),false);
+ await assert.rejects(h.command('submitOrder',['s1',{p1:1},tokyoToday(),''],h.store),/不可用/);
+ assert.equal((await executeCommand(db,h.principal,command)).replayed,true);assert.deepEqual(await h.read(),stopped);
+ await assert.rejects(h.command('setQuotePlanProductAvailability',[plan.id,'p1',true,savedPlan.version]),{status:409});
+ await h.command('setQuotePlanProductAvailability',[plan.id,'p1',true,stopped.quotePlans[0].version]);const restored=await h.read();assert.deepEqual(restored.quotePlans[0].quotes,savedQuotes);assert.deepEqual(restored.inventory,before.inventory);assert.equal(restored.orders.find(o=>o.id===first.id).items[0].price,120);
+ assert.equal((await getState(db,h.store)).state.prices.s1.p1,120);assert.equal((await getState(db,{...h.store,storeId:'s2'})).state.prices.s2.p1,200);
+});
+test('availability requires management scope, a current plan version and a real product in the same tenant',async()=>{
+ const h=await fixture(),other=await fixture(),plan=(await h.command('createQuotePlan',['隔离方案'])).result;
+ await assert.rejects(h.command('setQuotePlanProductAvailability',[plan.id,'p1',true,1],h.store),{status:403});
+ await assert.rejects(other.command('setQuotePlanProductAvailability',[plan.id,'p1',true,1]));
+ for(const args of [[plan.id,'p1','false',1],[plan.id,'p1',true],[plan.id,'missing',true,1]])await assert.rejects(h.command('setQuotePlanProductAvailability',args),{status:400});
+ await h.command('setQuotePlanProductAvailability',[plan.id,'p1',true,1]);const state=await h.read(),m=Object.create(KitchenModel.prototype);m.state=state;
+ assert.equal(m.isQuotePlanProductAvailable(plan.id,'p1'),true);assert.equal(m.getQuotePlanPrice(plan.id,'p1','袋').price,null,'pricing membership does not invent a price');
+});
+
 test('saved KG-only quotes become orderable boxes without rewriting data, with price-change checks and historical prices',async()=>{
  const h=await fixture(),p=(await h.command('addProduct',[{name:'牛骨换算',category:'冷冻品',unit:'箱',spec:'15KG/箱',stock:10}])).result;
  await h.command('setSaleUnitEquations',[p.id,[{fromQty:1,fromUnit:'箱',toQty:15,toUnit:'KG'}]]);

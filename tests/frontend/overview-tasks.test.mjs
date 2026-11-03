@@ -47,7 +47,7 @@ test('clients cannot render or submit task editing',async t=>{
 });
 
 test('quote management shows the current product catalogue and allows plan creation without importing duplicate products',async t=>{
- const {window,document,model,context,ui}=fixture(t);model.state.quotePlans=[];const pricing=window.UI.createPricingUI(context),count=model.getProducts().length;document.getElementById('app').innerHTML=pricing.page();assert.equal(document.querySelectorAll('.pricing-table tbody tr').length,count);
+ const {window,document,model,context,ui}=fixture(t);model.state.quotePlans=[];const pricing=window.UI.createPricingUI(context),count=model.getProducts().length;document.getElementById('app').innerHTML=pricing.page();assert.equal(document.querySelectorAll('[data-pricing-product]').length,count);
  await pricing.handleAction('new-quote-plan',{});const form=document.querySelector('#pricing-plan-form');form.elements.name.value='测试方案';await pricing.handleSubmit(form);assert.equal(model.getQuotePlans().length,1);assert.equal(model.getProducts().length,count);ui.role='client';assert.throws(()=>pricing.page(),/仅管理员/);
 });
 

@@ -607,6 +607,7 @@ export class KitchenModel {
     // from the sale units. Keep its raw record readable without re-enabling it.
     if (!this.getStore(storeId)) throw new Error('门店不存在。');
     const plan = this.getStoreQuotePlan(storeId);
+    if (plan?.productAvailability?.[productId] === false) return {price:null,taxBasis:'unspecified',taxRate:null,source:null,kind:'unavailable'};
     const meta = plan ? plan.quotes?.[productId]?.[product.unit] || {} : this.state.quoteMeta?.[storeId]?.[productId] || {};
     const raw = plan ? meta.price : this.state.prices?.[storeId]?.[productId], price = isBlank(raw) ? null : Number(raw);
     return {price,taxBasis:meta.taxBasis || 'unspecified',taxRate:meta.taxRate ?? null,source:clone(meta.source ?? null),kind:meta.kind || (price === null ? 'unquoted' : 'reference')};
@@ -646,7 +647,24 @@ export class KitchenModel {
   checkEditVersion(actual,expected) { if(expected!=null&&expected!==(actual||0))throw Object.assign(new Error('资料已被其他操作更新，请刷新后重新核对。'),{status:409}); }
   getQuotePlanPrice(id,productId,unit) {
     const plan=this.getQuotePlan(id);if(!plan)throw new Error('报价方案不存在。');this.requireSaleUnit(productId,unit);
+    if(plan.productAvailability?.[productId]===false)return {price:null,taxBasis:'unspecified',taxRate:null,source:null,kind:'unavailable'};
     return resolveUnitPrice(this.getSaleUnits(productId), plan.quotes?.[productId], unit);
+  }
+  isQuotePlanProductAvailable(id,productId) {
+    const plan=this.getQuotePlan(id),product=this.getProduct(productId);
+    if(!plan||!product||product.deletedAt)return false;
+    const explicit=plan.productAvailability?.[productId];
+    if(typeof explicit==='boolean')return explicit;
+    return this.getSaleUnits(productId).some(({unit})=>Number.isFinite(this.getQuotePlanPrice(id,productId,unit).price));
+  }
+  setQuotePlanProductAvailability(id,productId,available,expectedVersion) {
+    const plan=this.getQuotePlan(id),product=this.getProduct(productId);
+    if(!plan||!product||product.deletedAt)throw new Error('报价方案或商品不存在。');
+    if(typeof available!=='boolean'||!Number.isSafeInteger(expectedVersion)||expectedVersion<1)throw new Error('请刷新页面后重新编辑。');
+    this.checkEditVersion(plan.version,expectedVersion);
+    if(plan.productAvailability?.[productId]===available)return {id,productId,available,version:plan.version};
+    plan.productAvailability={...plan.productAvailability,[productId]:available};plan.version++;this.save();
+    return {id,productId,available,version:plan.version};
   }
   setQuotePlanPrice(id,productId,unit,value,expectedVersion=null) {
     const plan=this.getQuotePlan(id),product=this.getProduct(productId);if(!plan||!product||product.deletedAt)throw new Error('报价方案或商品不存在。');
@@ -779,6 +797,7 @@ export class KitchenModel {
       const product = this.getProduct(productId);
       if (!product) throw new Error('订货单中有不存在的商品。');
       if (product.deletedAt) throw new Error(`${product.name}已移入回收站，恢复后才可订购。`);
+      if(this.getStoreQuotePlan(storeId)?.productAvailability?.[productId]===false)throw new Error('该商品在当前报价方案中不可用。');
       if (rawQty && typeof rawQty === 'object') throw new Error('同一商品只能选择一种单位。');
       const unit = units[productId] || product.unit;
       const factor = this.getUnitFactor(productId,unit);

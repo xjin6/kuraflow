@@ -10,7 +10,7 @@ const MAX_STORES = 200;
 const MAX_DOCUMENTS = 1000;
 const MAX_HISTORY = 200;
 const COMMANDS = new Set([
-  'updateManualTask','reorderManualTasks','setProductCost','enableUnlimitedStock','createQuotePlan','renameQuotePlan','setQuotePlanPrice','setStoreQuotePlan','setQuotePlanMembers',
+  'updateManualTask','reorderManualTasks','setProductCost','enableUnlimitedStock','createQuotePlan','renameQuotePlan','setQuotePlanPrice','setQuotePlanProductAvailability','setStoreQuotePlan','setQuotePlanMembers',
   'applyAttachmentRows', 'createDispatchOrder',
   'setWarehouseStock', 'setStoreAllocation', 'setStoreUnitAllocation',
   'setPrice', 'setUnitQuote', 'setSaleUnits', 'setSaleUnitEquations', 'setWarehouseUnitStock', 'addProduct', 'deleteProduct', 'restoreProduct', 'addStore', 'updateStore', 'deleteStore',
@@ -271,6 +271,7 @@ function validateCommand(principal, command) {
   if(command.type==='createQuotePlan'){if(command.args.length!==1)reject('方案参数不正确。');textField(command.args[0],'方案名称',40,true);}
   if(command.type==='renameQuotePlan'){if(command.args.length!==3)reject('方案参数不正确。');identifier(command.args[0],'方案');textField(command.args[1],'方案名称',40,true);versionAt(2);}
   if(command.type==='setQuotePlanPrice'){if(command.args.length!==5)reject('方案报价参数不正确。');identifier(command.args[0],'方案');identifier(command.args[1],'商品');textField(command.args[2],'单位',20,true);plainObject(command.args[3],'报价');if(Object.keys(command.args[3]).some(k=>!['price','taxBasis','taxRate'].includes(k)))reject('报价字段不正确。');versionAt(4);}
+  if(command.type==='setQuotePlanProductAvailability'){if(command.args.length!==4||typeof command.args[2]!=='boolean')reject('方案商品状态不正确。');identifier(command.args[0],'方案');identifier(command.args[1],'商品');versionAt(3);}
   if(command.type==='setStoreQuotePlan'){if(command.args.length!==3)reject('门店方案参数不正确。');identifier(command.args[0],'门店');if(command.args[1]!==null)identifier(command.args[1],'方案');versionAt(2);}
   if(command.type==='setQuotePlanMembers'){if(command.args.length!==4||!Array.isArray(command.args[1])||command.args[1].length>200)reject('方案门店不正确。');identifier(command.args[0],'方案');command.args[1].forEach(id=>identifier(id,'门店'));versionAt(2);plainObject(command.args[3],'门店版本');if(Object.keys(command.args[3]).length>200)reject('门店过多。');}
   if(command.type==='applyAttachmentRows') {

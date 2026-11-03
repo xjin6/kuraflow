@@ -109,3 +109,10 @@ test('an unquoted unit can receive a price for this order without becoming gener
  const response=await h.handle('confirm',body);assert.equal(response.status,200,JSON.stringify(await response.clone().json()));assert.equal((await response.json()).result.items[0].price,3000);
  const model=Object.create(KitchenModel.prototype);model.state=await h.read();assert.equal(model.getUnitQuote('s1','p1','箱').price,null);
 });
+test('a manually disabled plan product cannot be ordered through an assisted-entry price override',async()=>{
+ const h=await fixture({plan:true}),state=await h.read(),plan=state.quotePlans[0];
+ await executeCommand(db,h.principal,{type:'setQuotePlanProductAvailability',args:[plan.id,'p1',false,plan.version],idempotencyKey:crypto.randomUUID()});
+ const body=h.confirmation();body.rows[0].overridePrice=10;body.expectedQuotes.p1={unit:'箱',perBase:1/15,price:null,taxBasis:'unspecified',taxRate:null};
+ const response=await h.handle('confirm',body);assert.equal(response.status,400);assert.match((await response.json()).error,/不可用/);assert.equal((await h.read()).orders.length,0);assert.equal((await h.read()).inventory.p1,100);
+ const model=Object.create(KitchenModel.prototype);model.state=await h.read();assert.equal(dispatchCatalogue(model,'s1').some(p=>p.id==='p1'),false);
+});

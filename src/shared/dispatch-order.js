@@ -5,7 +5,8 @@ const fail=message=>{throw Object.assign(new Error(message),{status:400,publicEr
 export function dispatchCatalogue(model,storeId) {
   const store=model.getStore(storeId);
   if(!store||store.deletedAt)fail('请选择有效的门店。');
-  return model.state.products.filter(p=>!p.deletedAt).map(p=>({id:p.id,name:p.name,spec:p.spec||'',category:p.category||'',units:model.getSaleUnits(p.id).map(({unit,perBase})=>{
+  const plan=model.getStoreQuotePlan(storeId);
+  return model.state.products.filter(p=>!p.deletedAt&&plan?.productAvailability?.[p.id]!==false).map(p=>({id:p.id,name:p.name,spec:p.spec||'',category:p.category||'',units:model.getSaleUnits(p.id).map(({unit,perBase})=>{
     const quote=model.getUnitQuote(storeId,p.id,unit);
     return {unit,perBase,price:quote.price,taxBasis:quote.taxBasis,taxRate:quote.taxRate};
   })}));
