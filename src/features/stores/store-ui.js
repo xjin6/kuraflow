@@ -1,3 +1,4 @@
+import {IMAGE_ACCEPT,readLocalImage,cropJPEG} from '../../ui/image-file.js';
 import {t, tx, ta, translatedError, setI18nText} from "../../i18n/index.js";
 import {storeDirectoryCard,storeCardAddress} from '../../ui/directory-card.js';
 import { PREFECTURES, getMunicipalities, getWards, resolveJapanAddress } from '../../shared/japan-addresses.js';
@@ -34,7 +35,7 @@ export function createStoreUI(ctx) {
   }
 
   function imageEditor(image) {
-    return `<div class="field field-full store-photo-field"><label>${tx("门店图片")}</label><div class="store-photo-upload"><div class="store-photo-preview" id="store-photo-preview">${(image ? `<img src="${esc(image)}" ${ta("alt", "门店图片预览")}>` : icon('store'))}</div><div class="store-photo-controls"><div class="store-photo-actions">${button((image ? tx("更换图片") : tx("上传图片")), 'store-image-upload', 'secondary', 'type="button"')}${button(tx("裁剪"), 'store-image-crop', 'ghost', `type="button" ${image ? '' : 'hidden'}`)}${button(tx("移除"), 'store-image-remove', 'ghost', `type="button" ${image ? '' : 'hidden'}`)}</div><span class="store-photo-format">${tx("正方形 · JPG / PNG / WebP · 最大 5 MB")}</span></div><input id="store-image-file" type="file" accept="image/png,image/jpeg,image/webp" hidden ${ta("aria-label", "上传门店图片")}></div><div class="store-crop-editor" id="store-crop-editor" hidden><div class="store-crop-heading"><strong>${tx("裁剪为正方形")}</strong><span>${tx("拖动调整位置")}</span></div><canvas class="store-crop-canvas" id="store-crop-canvas" width="512" height="512" tabindex="0" role="img" ${ta("aria-label", "门店图片裁剪预览，可拖动或使用方向键调整位置")}></canvas><label class="store-crop-zoom" for="store-crop-zoom"><span>${tx("缩放")}</span><input id="store-crop-zoom" ${ta("aria-label", "缩放")} type="range" min="1" max="3" step="0.01" value="1"><output id="store-crop-scale">100%</output></label><div class="store-crop-actions">${button(tx("取消裁剪"), 'store-image-cancel', 'secondary', 'type="button"')}${button(tx("应用裁剪"), 'store-image-apply', 'primary', 'type="button"')}</div></div><div class="inline-editor-feedback" id="store-photo-error" role="alert"></div></div>`;
+    return `<div class="field field-full store-photo-field"><label>${tx("门店图片")}</label><div class="store-photo-upload"><div class="store-photo-preview" id="store-photo-preview">${(image ? `<img src="${esc(image)}" ${ta("alt", "门店图片预览")}>` : icon('store'))}</div><div class="store-photo-controls"><div class="store-photo-actions">${button((image ? tx("更换图片") : tx("上传图片")), 'store-image-upload', 'secondary', 'type="button"')}${button(tx("裁剪"), 'store-image-crop', 'ghost', `type="button" ${image ? '' : 'hidden'}`)}${button(tx("移除"), 'store-image-remove', 'ghost', `type="button" ${image ? '' : 'hidden'}`)}</div><span class="store-photo-format">${tx("正方形 · JPG / PNG / WebP / HEIC · 最大 10 MB")}</span></div><input id="store-image-file" type="file" accept="${IMAGE_ACCEPT}" hidden ${ta("aria-label", "上传门店图片")}></div><div class="store-crop-editor" id="store-crop-editor" hidden><div class="store-crop-heading"><strong>${tx("裁剪为正方形")}</strong><span>${tx("拖动调整位置")}</span></div><canvas class="store-crop-canvas" id="store-crop-canvas" width="512" height="512" tabindex="0" role="img" ${ta("aria-label", "门店图片裁剪预览，可拖动或使用方向键调整位置")}></canvas><label class="store-crop-zoom" for="store-crop-zoom"><span>${tx("缩放")}</span><input id="store-crop-zoom" ${ta("aria-label", "缩放")} type="range" min="1" max="3" step="0.01" value="1"><output id="store-crop-scale">100%</output></label><div class="store-crop-actions">${button(tx("取消裁剪"), 'store-image-cancel', 'secondary', 'type="button"')}${button(tx("应用裁剪"), 'store-image-apply', 'primary', 'type="button"')}</div></div><div class="inline-editor-feedback" id="store-photo-error" role="alert"></div></div>`;
   }
 
   function addressValues(store = {}) {
@@ -158,21 +159,16 @@ export function createStoreUI(ctx) {
   }
   async function selectImage(input) {
     const file = input.files?.[0], form = input.closest('form'), currentDraft = draft;
-    input.value = '';
     if (!file || !currentDraft) return;
     const errorNode = form.querySelector('#store-photo-error');
     errorNode.textContent = '';
     try {
-      if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) throw new Error('请选择 JPG、PNG 或 WebP 图片。');
-      if (file.size > 5 * 1024 * 1024) throw new Error('图片不能超过 5 MB。');
       currentDraft.loading = true; setPhotoBusy(form, true);
-      const url = URL.createObjectURL(file), image = new Image();
-      try { image.src = url; await image.decode(); } finally { URL.revokeObjectURL(url); }
+      const image = await readLocalImage(file);
       if (!form.isConnected || currentDraft !== draft) return;
-      if (!image.naturalWidth || !image.naturalHeight || image.naturalWidth * image.naturalHeight > 40000000) throw new Error('图片尺寸过大，请使用 4000 万像素以内的图片。');
       beginCrop(image);
     } catch (error) { if (form.isConnected) { setI18nText(errorNode, () => (translatedError(error.message) || t("无法读取图片，请重新选择。")), "textContent"); setPhotoBusy(form, false); } }
-    finally { currentDraft.loading = false; }
+    finally { input.value = ''; currentDraft.loading = false; }
   }
   async function recropImage() {
     if (!draft?.image) return;
@@ -235,10 +231,7 @@ export function createStoreUI(ctx) {
     const form = document.querySelector('#store-form');
     if (apply && draft?.crop) {
       const canvas = form.querySelector('#store-crop-canvas');
-      let quality = .9, image = canvas.toDataURL('image/webp', quality);
-      while (image.length > 260000 && quality > .35) { quality -= .1; image = canvas.toDataURL('image/webp', quality); }
-      if (image.length > 260000) throw new Error('图片内容过于复杂，请选择其他图片。');
-      draft.image = image;
+      draft.image = cropJPEG(canvas);
       draft.sourceImage = draft.crop.image;
     }
     draft.crop = null;

@@ -89,3 +89,6 @@
 .pricing-unavailable-caption { flex:1;min-width:0;font-size:13px; }.pricing-unavailable-caption strong { font-weight:500; }
 .pricing-product-unavailable .pricing-product-photo { filter:grayscale(1);opacity:.4; }
 @media(max-width:720px){.pricing-products-toolbar{padding-top:4px;padding-bottom:6px}.pricing-quote-actions{gap:4px}.pricing-move-button,.pricing-move-placeholder{width:28px}.pricing-move-button{min-height:34px}.pricing-group-header{padding:9px 14px}}
+
+[data-action="delete-quote-plan"] { margin-right:auto;color:#994747; }
+.pricing-deleted-plans > div { display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid var(--ui-border); }

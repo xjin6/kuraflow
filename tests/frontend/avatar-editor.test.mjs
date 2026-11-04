@@ -90,9 +90,9 @@ test('a selected photo stays local until its square crop is applied and explicit
     calls.push({path,body});return {ok:true,account:{id:'owner-a',avatarUrl:'/api/account-avatar?account=owner-a&v=3',avatarVersion:3}};
   }});
   window.URL.createObjectURL=()=> 'blob:test-avatar';window.URL.revokeObjectURL=()=>{};
-  window.Image=class {constructor(){this.naturalWidth=640;this.naturalHeight=320;}decode(){return Promise.resolve();}};
-  const draws=[];window.HTMLCanvasElement.prototype.getContext=()=>({clearRect(){},drawImage(...args){draws.push(args);}});
-  const data='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aV6kAAAAASUVORK5CYII=';
+  window.Image=class {constructor(){this.naturalWidth=640;this.naturalHeight=320;}set src(value){if(value)queueMicrotask(()=>this.onload?.());}decode(){return Promise.resolve();}};
+  const draws=[];window.HTMLCanvasElement.prototype.getContext=()=>({clearRect(){},fillRect(){},drawImage(...args){draws.push(args);}});
+  const data='data:image/jpeg;base64,/9j/2Q==';
   window.HTMLCanvasElement.prototype.toDataURL=()=>data;
   await ui.handleAction('accounts-person-avatar',document.querySelector('[data-action="accounts-person-avatar"][data-id="owner-a"]'));
   const form=document.querySelector('#accounts-avatar-form'),input=form.querySelector('input[type="file"]');

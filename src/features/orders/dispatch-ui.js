@@ -1,3 +1,4 @@
+import {isImageFile,IMAGE_ACCEPT,fileBytes} from '../../ui/image-file.js';
 import {t,tx,ta,translatedError} from '../../i18n/index.js';
 import {dispatchCatalogue,dispatchRowsToOrder} from '../../shared/dispatch-order.js';
 import {dispatchRowPrice,hasDispatchPrice} from '../../shared/dispatch-price.js';
@@ -42,7 +43,7 @@ export function createDispatchUI(ctx) {
     const products=catalogue(),groups=new Map();
     for(const row of draft.rows){
       const product=products.find(p=>p.id===row.productId),quote=product?.units.find(q=>q.unit===row.unit),price=rowPrice(row,quote),qty=Number(row.qty);
-      const line={productId:row.productId,productName:product?.name||row.source||'—',unit:row.unit,price:qty>0?price:null,qty:qty>0?qty:0,taxBasis:quote?.taxBasis,taxRate:quote?.taxRate};
+      const line={productId:row.productId,productName:row.overrideName??product?.name??row.source??'—',unit:row.unit,price:qty>0?price:null,qty:qty>0?qty:0,taxBasis:quote?.taxBasis,taxRate:quote?.taxRate};
       const key=JSON.stringify([line.productId,line.unit,line.price,line.taxBasis,line.taxRate]);
       if(groups.has(key))groups.get(key).qty=Math.round((groups.get(key).qty+line.qty)*1000)/1000;else groups.set(key,line);
     }
@@ -61,8 +62,8 @@ export function createDispatchUI(ctx) {
   function rowHTML(row,index) {
     const products=catalogue(),product=products.find(p=>p.id===row.productId),quote=product?.units.find(q=>q.unit===row.unit);
     const price=rowPrice(row,quote),amount=price!=null&&Number(row.qty)>0?Math.round(price*Number(row.qty)*100)/100:null;
-    return `<article class="dispatch-line" data-dispatch-row="${index}"><div class="dispatch-source"><span>${esc(row.source||t('手动补充'))}</span><button type="button" class="icon-button" data-action="dispatch-remove-row" data-index="${index}" ${ta('aria-label','删除第 {0} 行',[index+1])}>${icon('trash')}</button></div>
-    <label class="dispatch-product"><span>${tx('商品 / 规格')}</span><select class="input" data-dispatch-field="productId" data-index="${index}" ${ta('aria-label','第 {0} 行商品',[index+1])}><option value="">${tx('选择商品')}</option>${products.map(p=>`<option value="${esc(p.id)}" ${p.id===row.productId?'selected':''}>${esc(p.name)}${p.spec?' · '+esc(p.spec):''}</option>`).join('')}</select></label>
+    return `<article class="dispatch-line" data-dispatch-row="${index}"><div class="dispatch-source"><span>${esc(row.source||t('手动补充'))}</span><button type="button" class="text-button" data-action="dispatch-remove-row" data-index="${index}" ${ta('aria-label','删除第 {0} 行',[index+1])}>${tx('删除')}</button></div>
+    <div class="dispatch-product"><label><span>${tx('目录商品 / 规格')}</span><select class="input" data-dispatch-field="productId" data-index="${index}" ${ta('aria-label','第 {0} 行商品',[index+1])}><option value="">${tx('选择商品')}</option>${products.map(p=>`<option value="${esc(p.id)}" ${p.id===row.productId?'selected':''}>${esc(p.name)}${p.spec?' · '+esc(p.spec):''}</option>`).join('')}</select></label><label><span>${tx('本次品名')}</span><input class="input" maxlength="120" data-dispatch-field="overrideName" data-index="${index}" value="${esc(row.overrideName??product?.name??'')}" ${!product?'disabled':''} ${ta('aria-label','第 {0} 行本次品名',[index+1])}></label></div>
     <label class="dispatch-unit"><span>${tx('单位')}</span><select class="input" data-dispatch-field="unit" data-index="${index}" ${ta('aria-label','第 {0} 行单位',[index+1])}><option value="">—</option>${(product?.units||[]).map(q=>`<option value="${esc(q.unit)}" ${q.unit===row.unit?'selected':''}>${tx(q.unit)}</option>`).join('')}</select></label>
     <label class="dispatch-qty"><span>${tx('数量')}</span><input class="input" type="number" min="0.001" step="${row.unit==='KG'?'0.001':'1'}" inputmode="decimal" data-dispatch-field="qty" data-index="${index}" value="${esc(row.qty??'')}" ${ta('aria-label','第 {0} 行数量',[index+1])}></label>
     <div class="dispatch-price"><label><span>${tx('单价')}</span><input class="input" type="number" min="0" max="1000000000" step="0.01" inputmode="decimal" data-dispatch-field="overridePrice" data-index="${index}" value="${esc(hasDispatchPrice(row)?row.overridePrice:quote?.price??'')}" ${!quote?'disabled':''} ${ta('aria-label','第 {0} 行本次单价',[index+1])} ${ta('placeholder','待报价')}></label><small>${taxLabel(quote)}</small><div class="dispatch-price-reset"><button type="button" class="text-button" data-action="dispatch-reset-price" data-index="${index}" ${hasDispatchPrice(row)?'':'hidden'}>${tx('恢复报价')}</button></div></div><div class="dispatch-amount"><span>${tx('金额')}</span><strong>${amount===null?'—':money(amount)}</strong></div>
@@ -84,14 +85,14 @@ export function createDispatchUI(ctx) {
     return heading+`<div class="dispatch-workspace"><section class="section-card dispatch-input"><header class="section-header"><h2 class="section-title">${tx('原始内容')}</h2>${button(tx('清空'),'dispatch-clear','ghost')}</header><fieldset ${busy||draft.uncertain?'disabled':''}>
       <div class="dispatch-targets"><label><span>${tx('选择门店')}</span><select class="input" data-dispatch-field="storeId" ${ta('aria-label','选择门店')}><option value="">${tx('选择门店')}</option>${options()}</select></label><label><span>${tx('配送日期')}</span><input class="input" type="date" data-dispatch-field="deliveryDate" value="${esc(draft.deliveryDate)}" ${ta('aria-label','配送日期')}></label>${templateField()}</div><p class="dispatch-template-note">${templateNote()}</p>
       <label class="dispatch-text"><span>${tx('订货文字')}</span><textarea class="input" rows="8" maxlength="6000" data-dispatch-field="text" ${ta('placeholder','粘贴聊天中的商品、数量和单位')} ${ta('aria-label','订货文字')}>${esc(draft.text)}</textarea></label>
-      <input id="dispatch-files" type="file" accept=".png,.jpg,.jpeg,.webp,.pdf,.txt" multiple hidden><button type="button" class="dispatch-upload" data-action="dispatch-upload">${icon('plus')}<span>${tx('上传截图或 PDF')}</span><small>${tx('可拖入图片，或直接粘贴截图')}</small><small>${tx('最多 3 份，每份 10 MB')}</small></button>
+      <input id="dispatch-files" type="file" accept="${IMAGE_ACCEPT},.pdf,.txt" multiple hidden><button type="button" class="dispatch-upload" data-action="dispatch-upload">${icon('plus')}<span>${tx('上传截图或 PDF')}</span><small>${tx('可拖入图片，或直接粘贴截图')}</small><small>${tx('最多 3 份，每份 10 MB')}</small></button>
       <div class="dispatch-attachments">${draft.attachments.map((a,i)=>`<div><button type="button" class="dispatch-file" data-action="dispatch-attachment" data-index="${i}">${a.kind==='image'?`<img src="/api/flow/dispatch/attachments/${esc(a.id)}/parts/0" alt="">`:icon('clipboard')}<span>${esc(a.name)}</span></button><button type="button" class="icon-button" data-action="dispatch-remove-attachment" data-index="${i}" ${ta('aria-label','移除附件 {0}',[esc(a.name)])}>${icon('close')}</button></div>`).join('')}</div>
       <div class="dispatch-model"><span>${connected?'Flow · '+esc(status.modelName||status.model):esc(translatedError(status?.message||t('正在检查模型连接…')))}</span><button type="button" class="icon-button" data-action="dispatch-connection" ${ta('aria-label','检查连接')}>${icon('refresh')}</button></div>
       ${button(tx(draft.rows.length?'重新识别':'开始识别'),'dispatch-recognize','primary',connected?'':'disabled')}
       </fieldset>${busy?`<div class="dispatch-progress" role="status"><i></i><span>${tx(busy)}</span>${busy==='识别商品与数量…'?button(tx('停止'),'dispatch-stop','ghost'):''}</div>`:''}</section>
       <section class="section-card dispatch-review"><header class="section-header"><h2 class="section-title">${tx('货单明细')}</h2>${button(tx('添加货品'),'dispatch-add-row','ghost',busy||!draft.storeId?'disabled':'','plus')}</header>
       ${draft.warnings.length?`<div class="dispatch-warnings"><ul>${draft.warnings.map(w=>`<li>${esc(w)}</li>`).join('')}</ul><label><input type="checkbox" data-dispatch-field="acknowledged" ${draft.acknowledged?'checked':''} ${busy?'disabled':''}>${tx('已核对以上提醒')}</label></div>`:''}
-      <p class="dispatch-price-note">${tx('单价调整仅用于本次货单，不修改报价。')}</p><fieldset ${busy||draft.uncertain?'disabled':''}><div class="dispatch-lines">${draft.rows.length?draft.rows.map(rowHTML).join(''):`<div class="dispatch-empty">${icon('clipboard')}<strong>${tx('等待整理货单')}</strong><p>${tx('识别后核对商品、单位和数量，再保存。')}</p></div>`}</div>
+      <p class="dispatch-price-note">${tx('品名与单价修改仅用于本次货单，不修改商品目录或报价。')}</p><fieldset ${busy||draft.uncertain?'disabled':''}><div class="dispatch-lines">${draft.rows.length?draft.rows.map(rowHTML).join(''):`<div class="dispatch-empty">${icon('clipboard')}<strong>${tx('等待整理货单')}</strong><p>${tx('识别后核对商品、单位和数量，再保存。')}</p></div>`}</div>
       <label class="dispatch-note"><span>${tx('配送备注')}</span><textarea class="input" rows="2" maxlength="1000" data-dispatch-field="note">${esc(draft.note)}</textarea></label>
       <footer class="dispatch-save"><div class="dispatch-review-total">${totalHTML()}</div>${button(tx('核对并保存'),'dispatch-review','primary',!draft.rows.length||!enabled?'disabled':'')}</footer><p class="dispatch-save-note">${tx('保存后进入待配货')}</p></fieldset></section></div>${draft.uncertain?`<div class="dispatch-recovery" role="status"><span>${tx('保存结果待确认，请重试确认。')}</span>${button(tx('重试保存'),'dispatch-retry-save','secondary')}</div>`:''}${error?`<p class="dispatch-error" role="alert">${esc(error)}</p>`:''}`;
   }
@@ -102,13 +103,25 @@ export function createDispatchUI(ctx) {
       if(!file.size||file.size>10*1024*1024)throw new Error('请选择不超过 10 MB 的文件。');
       const suffix=({'image/png':'png','image/jpeg':'jpg','image/webp':'webp'})[file.type];
       if(suffix&&!/\.(png|jpe?g|webp)$/i.test(file.name))return new File([file],`image-${Date.now()}-${index+1}.${suffix}`,{type:file.type});
-      if(!/\.(png|jpe?g|webp|pdf|txt)$/i.test(file.name))throw new Error(t('请上传 PNG、JPG、WebP、PDF 或 TXT 文件。'));
+      if(!isImageFile(file)&&! /\.(pdf|txt)$/i.test(file.name))throw new Error(t('请上传 PNG、JPG、WebP、PDF 或 TXT 文件。'));
       return file;
     });
-    busy='读取附件…';error='';controller=new AbortController();const signal=controller.signal;refresh();
-    try{const prepare=ctx.prepareAttachment||(await import('../flow/flow-attachment-reader.js')).prepareFlowAttachment;
-      for(const file of files){signal.throwIfAborted();const prepared=await prepare(file,{signal});signal.throwIfAborted();const value=await request('/api/flow/dispatch/attachments',prepared,{signal});signal.throwIfAborted();draft.attachments.push(value.attachment);resetReceipt();}
+    busy='读取附件…';error='';controller=new AbortController();const signal=controller.signal;
+    // Materialize picker-backed files before replacing the file input on iOS.
+    try{files=await Promise.all(files.map(async file=>new File([await fileBytes(file)],file.name,{type:file.type})));signal.throwIfAborted();refresh();
+      const prepare=ctx.prepareAttachment||(await import('../flow/flow-attachment-reader.js')).prepareFlowAttachment;
+      for(const file of files){signal.throwIfAborted();const prepared=await prepare(file,{signal});signal.throwIfAborted();const value=await uploadPrepared(prepared,signal);signal.throwIfAborted();draft.attachments.push(value.attachment);resetReceipt();}
     }finally{busy='';controller=null;refresh();}
+  }
+  async function uploadPrepared(prepared,signal) {
+    try{return await request('/api/flow/dispatch/attachments',prepared,{signal});}
+    catch(failure){
+      signal.throwIfAborted();
+      if(failure.status||!['网络连接中断，请检查网络后重试。','服务器响应未完整接收，请重试。'].includes(failure.message))throw failure;
+      // Attachment storage checks the same ID, owner and content digest, so a
+      // lost response can be retried once without creating a second attachment.
+      return request('/api/flow/dispatch/attachments',prepared,{signal});
+    }
   }
   function handleTransfer(event) {
     if(ui.role!=='admin'||ui.page!=='dispatch'||draft.saved||!featureEnabled)return false;
@@ -145,7 +158,7 @@ export function createDispatchUI(ctx) {
   }
   function confirmPreview() {
     const values=valid(),products=catalogue();
-    const rows=Object.entries(values.cart).map(([id,qty])=>{const p=products.find(p=>p.id===id),q=values.expectedQuotes[id];return {name:p.name,unit:q.unit,qty,price:values.priceOverrides[id]??q.price,total:Math.round(qty*(values.priceOverrides[id]??q.price)*100)/100};});
+    const rows=Object.entries(values.cart).map(([id,qty])=>{const p=products.find(p=>p.id===id),q=values.expectedQuotes[id];return {name:values.nameOverrides[id]??p.name,unit:q.unit,qty,price:values.priceOverrides[id]??q.price,total:Math.round(qty*(values.priceOverrides[id]??q.price)*100)/100};});
     draft.confirmBody={storeId:draft.storeId,deliveryDate:draft.deliveryDate,documentTemplate:draft.documentTemplate,text:draft.text,attachments:draft.attachments,rows:structuredClone(draft.rows),note:draft.note,expectedQuotes:values.expectedQuotes};
     draft.requestId ||= crypto.randomUUID();draft.confirmBody.requestId=draft.requestId;persist();
     modal(tx('确认货单'),`<div class="dispatch-confirm"><strong>${esc(model.getStore(draft.storeId)?.name)}</strong><p>${tx('配送日期 {0}',[esc(draft.deliveryDate)])}</p><p>${tx('纳品书模板')}：${tx(DOCUMENT_TEMPLATES.find(template=>template.id===draft.documentTemplate).label)} · ${templateNote()}</p>${rows.map(r=>`<div><span>${esc(r.name)}<small>${r.qty} ${tx(r.unit)} × ${money(r.price)}</small></span><strong>${money(r.total)}</strong></div>`).join('')}${taxSummary(previewSettlement())}<p>${tx('将保存为待配货订单，并按当前库存规则扣减数量。')}</p></div>`,button(tx('返回核对'),'close','secondary')+button(tx('确认保存并导出'),'dispatch-confirm','primary'));
@@ -215,18 +228,19 @@ export function createDispatchUI(ctx) {
   function handleInput(el){
     const key=el.dataset?.dispatchField;if(!key||busy||draft.saved||draft.uncertain)return false;
     if(['text','note'].includes(key)){draft[key]=el.value;resetReceipt();return true;}
+    if(key==='overrideName'){draft.rows[Number(el.dataset.index)].overrideName=el.value;resetReceipt();return true;}
     if(key==='qty'||key==='overridePrice'){draft.rows[Number(el.dataset.index)][key]=el.value;resetReceipt();updateQuantity(el);return true;}
     return false;
   }
   async function handleChange(el){
-    if(el.id==='dispatch-files'){const files=[...el.files];el.value='';if(!busy)try{await upload(files);}catch(err){showError(err);}return true;}
+    if(el.id==='dispatch-files'){const files=[...el.files];if(!busy)try{await upload(files);}catch(err){showError(err);}finally{el.value='';}return true;}
     const key=el.dataset?.dispatchField;if(!key)return false;if(busy||draft.uncertain)return true;
     if(key==='documentTemplate'){draft.documentTemplate=documentTemplate(el.value);error='';if(!draft.saved)resetReceipt();else persist();refresh();return true;}
     if(draft.saved)return true;
     if(key==='storeId') {draft.storeId=el.value;draft.catalogue=null;for(const row of draft.rows){delete row.overridePrice;row.reviewed=false;row.reason=t('门店已更改，请重新核对。');}}
     else if(key==='deliveryDate')draft.deliveryDate=el.value;
     else if(key==='acknowledged')draft.acknowledged=el.checked;
-    else if(['productId','unit','qty','overridePrice','reviewed'].includes(key)){const row=draft.rows[Number(el.dataset.index)];if((key==='productId'||key==='unit')&&row[key]!==el.value)delete row.overridePrice;row[key]=key==='reviewed'?el.checked:el.value;if(key==='productId')row.unit='';if(key==='qty'||key==='overridePrice'){resetReceipt();updateQuantity(el);return true;}}
+    else if(['productId','unit','qty','overridePrice','overrideName','reviewed'].includes(key)){const row=draft.rows[Number(el.dataset.index)];if((key==='productId'||key==='unit')&&row[key]!==el.value)delete row.overridePrice;row[key]=key==='reviewed'?el.checked:el.value;if(key==='productId'){row.unit='';delete row.overrideName;}if(key==='overrideName'){resetReceipt();return true;}if(key==='qty'||key==='overridePrice'){resetReceipt();updateQuantity(el);return true;}}
     else if(['text','note'].includes(key)){draft[key]=el.value;}
     resetReceipt();refresh();return true;
   }

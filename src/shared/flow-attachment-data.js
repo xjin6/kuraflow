@@ -1,5 +1,5 @@
 export const FLOW_ATTACHMENT_LIMITS = Object.freeze({files:3, fileBytes:10*1024*1024, pages:20, images:6, text:60000, payloadBytes:1500000});
-export const FLOW_ATTACHMENT_ACCEPT = '.pdf,.xlsx,.csv,.tsv,.txt,.png,.jpg,.jpeg,.webp';
+export const FLOW_ATTACHMENT_ACCEPT = '.pdf,.xlsx,.csv,.tsv,.txt,.png,.jpg,.jpeg,.webp,.heic,.heif';
 export const attachmentId = value => typeof value==='string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(value);
 export function cleanAttachmentRefs(value=[]) {
   if(!Array.isArray(value)||value.length>FLOW_ATTACHMENT_LIMITS.files)throw Object.assign(new Error('每条消息最多添加 3 个附件。'),{status:400,publicError:true});

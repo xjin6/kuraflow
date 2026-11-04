@@ -43,3 +43,8 @@ test('a complete history over 100 orders contributes to the same daily result',(
  const r=dailyOrderSummary(model,Array.from({length:105},(_,i)=>order('history-'+i,{stage:'delivered'})));
  assert.equal(r.orders.length,105);assert.equal(r.summaryLines[0].qty,105);assert.equal(r.amount,10500);assert.equal(r.order.stage,'delivered');
 });
+
+test('excluded lines stay in history but never enter merged quantities or reuse the wrong conversion',()=>{
+ const original=order('shortage',{items:[line({productId:'excluded',shortageExcluded:true,perBase:100,price:999}),line({productId:'present',perBase:2,price:100})]}),summary=dailyOrderSummary(model,[original]);
+ assert.equal(original.items.length,2);assert.equal(summary.lines.length,1);assert.equal(summary.lines[0].productId,'present');assert.equal(summary.lines[0].perBase,2);assert.equal(summary.amount,100);assert.equal(summary.gross,108);
+});

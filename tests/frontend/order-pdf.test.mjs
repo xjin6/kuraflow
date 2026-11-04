@@ -215,3 +215,9 @@ test('an authorized synthetic seal is embedded; oversized or corrupt image respo
   globalThis.fetch.mock.mockImplementation(async () => new Response('not an image'));
   await assert.rejects(createOrderPDF(record, pdfOptions), /公章文件无法读取/);
 });
+
+test('explicit whole-line shortages are absent from PDF content and taxes; free-text shortages remain',async()=>{
+ const record=makeRecord([item({productId:'missing',productName:'欠品除外テスト',shortageExcluded:true,price:9999}),item({productId:'deliver',productName:'配送対象テスト',packingNote:'缺货待补',price:100})]);
+ assert.equal(record.lines.length,1);assert.equal(record.amount,200);assert.equal(record.tax,16);assert.equal(record.gross,216);
+ const pdf=await inspectPdf(await createOrderPDF(record,pdfOptions));assert.doesNotMatch(pdf.text,/欠品除外テスト|9,999|9999/);assert.match(pdf.text,/配送対象テスト/);assert.equal(record.order.items[0].qty,2);
+});

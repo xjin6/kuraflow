@@ -130,3 +130,22 @@ html:has(.order-detail-page) { scroll-behavior:auto; }
   .order-detail-actions, .order-detail-heading > .text-button { display:none; }
   .order-detail-items .order-line { break-inside:avoid; }
 }
+
+.packing-swipe-row { position:relative;overflow:hidden; }
+.packing-swipe-row .order-line { position:relative;background:var(--ui-surface,#fff); }
+.packing-shortage-action { position:absolute;inset:0 0 0 auto;width:84px;border:0;font:inherit;font-size:13px;background:var(--ui-subtle);color:var(--ui-accent);visibility:hidden; }
+.packing-swipe-row.is-open .packing-shortage-action { visibility:visible; }
+.packing-shortage-action[data-excluded="true"] { background:#fbeeee;color:#994747; }
+.packing-shortage-action[data-excluded="true"]:hover { background:#f7e2e2; }
+.packing-swipe-row .order-line.is-shortage { background:#fff7f7; }
+.order-line.is-shortage .order-line-product,.order-line.is-shortage .packing-required strong { opacity:.45; }
+.order-line.is-shortage .packing-required > span { color:#994747; }
+.packing-required > span { white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis; }
+.is-shortage-restore .packing-checkbox { border-color:transparent;background:transparent; }
+.is-shortage-restore .packing-checkbox .icon { color:var(--ui-accent); }
+@media(max-width:600px){
+  [data-packing-swipe] { touch-action:pan-y; }
+  .packing-swipe-row .order-line { transition:transform 160ms ease; }
+  .packing-swipe-row.is-open .order-line { transform:translateX(-84px); }
+}
+@media(prefers-reduced-motion:reduce){.packing-swipe-row .order-line { transition:none; }}

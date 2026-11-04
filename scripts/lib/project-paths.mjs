@@ -2,6 +2,11 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 export const projectRoot=path.resolve(fileURLToPath(new URL('../../',import.meta.url)));
 export const browserSources={
+  "fulfillment.js": "src/shared/fulfillment.js",
+  "packing-swipe.js": "src/ui/packing-swipe.js",
+  "dispatch-name.js": "src/shared/dispatch-name.js",
+  "image-file.js": "src/ui/image-file.js",
+  "file-delivery.js": "src/ui/file-delivery.js",
   "document-templates.js": "src/shared/document-templates.js",
   "dispatch-ui.js": "src/features/orders/dispatch-ui.js",
   "dispatch-order.js": "src/shared/dispatch-order.js",

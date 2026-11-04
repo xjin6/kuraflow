@@ -1,3 +1,4 @@
+import {deliveryItems} from './fulfillment.js';
 // Settlement views are computed from saved orders, never from the reference PDFs.
 export const roundAmount = value => Math.round((Number(value) + Number.EPSILON) * 100) / 100;
 const amount = value => value !== null && value !== undefined && value !== '' && Number.isFinite(Number(value));
@@ -6,7 +7,7 @@ export const tokyoDate = () => new Intl.DateTimeFormat('en-CA', { timeZone:'Asia
 
 export function orderSettlement(model, order, issuer = {}) {
   const store = model.getStore(order.storeId) || { id:order.storeId, name:order.storeName || '门店信息未记录' };
-  const lines = order.items.map((line, index) => {
+  const lines = deliveryItems(order).map((line, index) => {
     const product = model.getProduct(line.productId) || {};
     const qty = Number(line.qty || 0), price = amount(line.price) ? Number(line.price) : null;
     const total = price === null ? null : roundAmount(qty * price);

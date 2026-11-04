@@ -637,3 +637,46 @@ test('report history pages past 100 orders without crossing tenants/stores or mi
   await assert.rejects(getOrderHistory(db,admin,{revision:state.revision+1}),{code:'HISTORY_CHANGED'});
   await assert.rejects(getOrderHistory(db,store,{revision:state.revision,cursor:-1}),{status:400});
 });
+
+test('whole-line shortage releases reservation once, preserves source, blocks store access and supports versioned restore',async()=>{
+ const {admin,store,pid}=await setup('whole-line-shortage');
+ const {result:order}=await executeCommand(db,store,command('submitOrder',[store.storeId,{[pid]:2},tokyoToday()]));
+ const mark=command('setPackingShortage',[order.id,pid,true,0]);
+ await assert.rejects(executeCommand(db,store,mark),{status:403});
+ const other=await setup('whole-line-other');await assert.rejects(executeCommand(db,other.admin,mark),{status:404});
+ const result=await executeCommand(db,admin,mark),line=result.result.items[0];assert.equal(line.shortageExcluded,true);assert.equal(line.qty,2);assert.equal(line.price,1500);assert.equal(line.packedQty,0);assert.equal(line.shortageUpdatedBy,admin.userId);assert.equal(result.state.inventory[pid],10);
+ await executeCommand(db,admin,mark);assert.equal((await getState(db,admin)).state.inventory[pid],10);
+ const publicLine=(await getState(db,store)).state.orders[0].items[0];assert.equal(publicLine.shortageExcluded,true);assert.equal(publicLine.shortageUpdatedBy,undefined);
+ await assert.rejects(executeCommand(db,admin,command('setPackLineDone',[order.id,pid,true])),/先恢复/);
+ await assert.rejects(executeCommand(db,admin,command('setPackingShortage',[order.id,pid,false,0])),{status:409});
+ const restored=await executeCommand(db,admin,command('setPackingShortage',[order.id,pid,false,1]));assert.equal(restored.state.inventory[pid],8);assert.equal(restored.result.items[0].shortageExcluded,false);assert.equal(restored.result.items[0].packingConfirmed,false);
+});
+test('stale shortage cannot override a completed check and all-shortage order cannot enter delivery',async()=>{
+ const {admin,store,pid}=await setup('shortage-concurrency'),{result:order}=await executeCommand(db,store,command('submitOrder',[store.storeId,{[pid]:2},tokyoToday()]));
+ await executeCommand(db,admin,command('setPackLineDone',[order.id,pid,true]));
+ await assert.rejects(executeCommand(db,admin,command('setPackingShortage',[order.id,pid,true,0])),{status:409});
+ await executeCommand(db,admin,command('setPackingShortage',[order.id,pid,true,1]));
+ await assert.rejects(executeCommand(db,admin,command('setStage',[order.id,'ready'])),/未配齐/);
+ await executeCommand(db,admin,command('setStock',[pid,0]));
+ await assert.rejects(executeCommand(db,admin,command('setPackingShortage',[order.id,pid,false,2])),/库存或门店额度不足/);
+ assert.equal((await getState(db,admin)).state.orders[0].items[0].shortageExcluded,true);
+});
+
+test('price-plan deletion preserves quotes and history, requires no active members and supports scoped restore',async()=>{
+ const {admin,store,pid}=await setup('quote-plan-delete');
+ const {result:plan}=await executeCommand(db,admin,command('createQuotePlan',['方案删除测试']));
+ await executeCommand(db,admin,command('setQuotePlanPrice',[plan.id,pid,'箱',{price:1234,taxBasis:'exclusive',taxRate:.08},plan.version]));
+ let current=(await getState(db,admin)).state.quotePlans.find(p=>p.id===plan.id);
+ await executeCommand(db,admin,command('setStoreQuotePlan',[store.storeId,plan.id,0]));
+ current=(await getState(db,admin)).state.quotePlans.find(p=>p.id===plan.id);
+ await assert.rejects(executeCommand(db,admin,command('deleteQuotePlan',[plan.id,current.version])),/仍有门店/);
+ await assert.rejects(executeCommand(db,store,command('deleteQuotePlan',[plan.id,current.version])),{status:403});
+ const other=await setup('quote-plan-delete-other');await assert.rejects(executeCommand(db,other.admin,command('deleteQuotePlan',[plan.id,current.version])),/不存在/);
+ await executeCommand(db,admin,command('setStoreQuotePlan',[store.storeId,null,1]));current=(await getState(db,admin)).state.quotePlans.find(p=>p.id===plan.id);
+ const original=structuredClone(current.quotes),deletion=command('deleteQuotePlan',[plan.id,current.version]);await executeCommand(db,admin,deletion);await executeCommand(db,admin,deletion);
+ let state=(await getState(db,admin)).state,archived=state.quotePlans.find(p=>p.id===plan.id);assert.ok(archived.deletedAt);assert.deepEqual(archived.quotes,original);
+ await executeCommand(db,admin,command('createQuotePlan',['另一个方案']));assert.ok((await getState(db,admin)).state.quotePlans.find(p=>p.id===plan.id).deletedAt);
+ await assert.rejects(executeCommand(db,admin,command('setStoreQuotePlan',[store.storeId,plan.id,2])),/不存在/);
+ await assert.rejects(executeCommand(db,admin,command('restoreQuotePlan',[plan.id,current.version])),{status:409});
+ await executeCommand(db,admin,command('restoreQuotePlan',[plan.id,archived.version]));state=(await getState(db,admin)).state;assert.equal(state.quotePlans.find(p=>p.id===plan.id).deletedAt,null);assert.deepEqual(state.quotePlans.find(p=>p.id===plan.id).quotes,original);assert.equal(state.stores.find(s=>s.id===store.storeId).quotePlanId,null);
+});

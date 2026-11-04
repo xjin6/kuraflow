@@ -1,3 +1,4 @@
+import {isImageFile,readLocalImage} from '../../ui/image-file.js';
 import {unzipSync,strFromU8} from 'fflate';
 import {FLOW_ATTACHMENT_LIMITS as limits} from '../../shared/flow-attachment-data.js';
 const error=message=>{throw new Error(message);};
@@ -44,10 +45,10 @@ function jpeg(canvas){
   }error('图片过大，请裁剪后上传。');
 }
 async function readImage(file,signal){
-  const url=URL.createObjectURL(file),image=new Image();
-  try{await new Promise((resolve,reject)=>{image.onload=resolve;image.onerror=()=>reject(new Error('图片无法读取。'));image.src=url;});signal?.throwIfAborted();
-    if(image.width*image.height>24000000)error('图片分辨率过大，请缩小后上传。');const scale=Math.min(1,1800/Math.max(image.width,image.height));const canvas=document.createElement('canvas');canvas.width=Math.max(1,Math.round(image.width*scale));canvas.height=Math.max(1,Math.round(image.height*scale));const ctx=canvas.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(image,0,0,canvas.width,canvas.height);return [{label:'图片 1',text:'',image:jpeg(canvas)}];
-  }finally{URL.revokeObjectURL(url);}
+  const image=await readLocalImage(file,{signal,maxSide:1800});
+  const canvas=document.createElement('canvas');canvas.width=image.naturalWidth;canvas.height=image.naturalHeight;
+  try{canvas.getContext('2d').drawImage(image,0,0);return [{label:'图片 1',text:'',image:jpeg(canvas)}];}
+  finally{image.src='';canvas.width=canvas.height=1;}
 }
 async function readPDF(bytes,signal,onProgress){
   const url='/public/vendor/pdfjs/pdf.mjs',pdfjs=await import(url);pdfjs.GlobalWorkerOptions.workerSrc='/public/vendor/pdfjs/pdf.worker.min.mjs';
@@ -69,7 +70,7 @@ async function readPDF(bytes,signal,onProgress){
 export async function prepareFlowAttachment(file,{signal,onProgress=()=>{}}={}){
   if(!file?.size||file.size>limits.fileBytes)error('请选择不超过 10 MB 的文件。');if(file.name.length>160)error('文件名过长，请重命名。');const extension=file.name.split('.').at(-1).toLowerCase();let parts,kind;
   signal?.throwIfAborted();onProgress('正在读取文件…');
-  if(['jpg','jpeg','png','webp'].includes(extension)){kind='image';parts=await readImage(file,signal);}else{
+  if(isImageFile(file)){kind='image';parts=await readImage(file,signal);}else{
     const bytes=new Uint8Array(await file.arrayBuffer());signal?.throwIfAborted();
     if(extension==='pdf'){if(new TextDecoder().decode(bytes.slice(0,5))!=='%PDF-')error('文件不是有效的 PDF。');kind='pdf';parts=await readPDF(bytes,signal,onProgress);}
     else if(extension==='xlsx'){kind='spreadsheet';parts=readWorkbook(bytes);}

@@ -207,7 +207,7 @@ test('platform retains customer employee support and its footer opens platform s
   document.querySelector(`[data-member-id="${person.userId}"] [data-action="accounts-person-avatar"]`).click();
   await until(()=>document.querySelector('#accounts-avatar-form'));
   assert.equal(document.querySelector('#modal-title').textContent,'个人头像');
-  assert.equal(document.querySelector('#account-avatar-file').accept,'image/png,image/jpeg,image/webp');
+  assert.equal(document.querySelector('#account-avatar-file').accept,'image/png,image/jpeg,image/webp,image/heic,image/heif,.heic,.heif');
 });
 
 test('dispatch is hidden by default, rejects direct page entry and updates the menu on feature changes',async t=>{

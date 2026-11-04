@@ -4,13 +4,14 @@ import {readFile} from 'node:fs/promises';
 import {setImmediate as nextTurn} from 'node:timers/promises';
 import vm from 'node:vm';
 import {JSDOM} from 'jsdom';
+import {installPackingSwipe} from '../../src/ui/packing-swipe.js';
 
 const source=await readFile(new URL('../../src/app/app.js',import.meta.url),'utf8');
 const refreshCode=source.slice(source.indexOf('if (isCloud) {\n  let expired'));
 function fixture(t,refresh) {
   const dom=new JSDOM('<div id="app"><input id="business-draft" value="未提交资料"></div><div id="overlay-root"></div><textarea id="flow-message">正在输入下一条消息</textarea>',{pretendToBeVisual:true,url:'http://localhost:8787'});
   const {window}=dom,document=window.document,ui={page:'stores',orderId:null};let renders=0;
-  vm.runInNewContext(refreshCode,{isCloud:true,window,document,ui,app:document.getElementById('app'),overlay:document.getElementById('overlay-root'),model:{pending:0,refresh,save(){}},
+  vm.runInNewContext(refreshCode,{isCloud:true,window,document,ui,installPackingSwipe,app:document.getElementById('app'),overlay:document.getElementById('overlay-root'),model:{pending:0,refresh,save(){}},
     syncNotificationBadge(){},syncClientIdentity(){},render(){renders++;},updatePacking(){renders++;},closeOverlay(){},hasLocalDraftEditor(){return false;},setInterval(){},setTimeout(callback){queueMicrotask(callback);},
   });
   t.after(()=>window.close());

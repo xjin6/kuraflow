@@ -1,3 +1,4 @@
+import {deliveryItems} from './fulfillment.js';
 import { roundAmount, tokyoDate } from './settlement-data.js';
 import { isPackingShortage, orderHasOpenIssue } from './notification-domain.js';
 
@@ -21,7 +22,7 @@ export function businessRange(preset='month',start='',end='',today=tokyoDate()) 
 export const deliveryDay=order=>validDay(order.deliveryDate)?order.deliveryDate:validDay(order.date)?order.date:'';
 export function savedAmount(order) {
   let value=0,missing=0;
-  for(const item of order.items || []) {
+  for(const item of deliveryItems(order)) {
     if(item.price===null||item.price===undefined||item.price===''||!Number.isFinite(Number(item.price)))missing++;
     else value+=roundAmount(Number(item.qty || 0)*Number(item.price));
   }
@@ -63,7 +64,7 @@ export function businessAnalytics(model,range,{includeDemo=false}={}) {
     if(validDay(day)&&day>row.lastOrder)row.lastOrder=day;
   }
   const products=new Map();
-  for(const order of current)for(const line of order.items || []) {
+  for(const order of current)for(const line of deliveryItems(order)) {
     if(!products.has(line.productId))products.set(line.productId,{product:model.getProduct(line.productId)||{id:line.productId,name:line.productName||line.productId},amount:0,missing:0,orders:new Set(),quantities:new Map()});
     const row=products.get(line.productId),value=savedAmount({items:[line]});row.amount=roundAmount(row.amount+value.amount);row.missing+=value.missing;row.orders.add(order.id);
     const unit=line.unit||row.product.unit||'单位未记录';row.quantities.set(unit,Math.round(((row.quantities.get(unit)||0)+Number(line.qty||0))*1000)/1000);

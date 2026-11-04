@@ -17,6 +17,7 @@ export function isLegacyShortageNote(note) {
 }
 
 export function isPackingShortage(line) {
+  if(line?.shortageExcluded===true)return true;
   if (line?.packingIssue && typeof line.packingIssue === 'object') {
     return line.packingIssue.type === 'shortage' && line.packingIssue.status === 'open';
   }
@@ -67,10 +68,10 @@ export function deriveNotificationEvents(beforeState, afterState, { eventKey = '
     const oldLines = new Map(rows(old?.items).map(line => [line.productId, line]));
     for (const line of rows(order.items)) {
       const previous = oldLines.get(line.productId);
-      if (!isPackingShortage(line) || (isPackingShortage(previous) && text(previous?.packingNote) === text(line.packingNote))) continue;
+      if (!isPackingShortage(line) || (isPackingShortage(previous) && Boolean(previous?.shortageExcluded)===Boolean(line.shortageExcluded) && text(previous?.packingNote) === text(line.packingNote))) continue;
       const currentProduct = products.get(line.productId);
       const product = { ...currentProduct, id:line.productId, name:line.productName || currentProduct?.name || line.productId };
-      push({ kind: 'packing_shortage', title: `${storeName}的配货记录了缺货`, body: `${product.name}：${text(line.packingNote) || '待补货'}`,
+      push({ kind: 'packing_shortage', title: `${storeName}的配货记录了缺货`, body: `${product.name}：${line.shortageExcluded?'本次不配送':text(line.packingNote) || '待补货'}`,
         order, product, createdAt: line.packingIssue?.updatedAt || line.packingIssue?.reportedAt });
     }
   }

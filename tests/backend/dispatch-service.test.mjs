@@ -7,7 +7,7 @@ import {getIdentity} from '../../backend/accounts.js';
 import {hashToken} from '../../backend/auth.js';
 import {handleFlow} from '../../backend/flow-service.js';
 import {createAttachmentStore} from '../../backend/flow-attachments.js';
-import {dispatchCatalogue} from '../../src/shared/dispatch-order.js';
+import {dispatchCatalogue,normalizeDispatchDraft} from '../../src/shared/dispatch-order.js';
 import {KitchenModel} from '../../src/shared/data.js';
 import worker from '../../backend/worker.js';
 import {orderSettlement} from '../../src/shared/settlement-data.js';
@@ -115,4 +115,25 @@ test('a manually disabled plan product cannot be ordered through an assisted-ent
  const body=h.confirmation();body.rows[0].overridePrice=10;body.expectedQuotes.p1={unit:'箱',perBase:1/15,price:null,taxBasis:'unspecified',taxRate:null};
  const response=await h.handle('confirm',body);assert.equal(response.status,400);assert.match((await response.json()).error,/不可用/);assert.equal((await h.read()).orders.length,0);assert.equal((await h.read()).inventory.p1,100);
  const model=Object.create(KitchenModel.prototype);model.state=await h.read();assert.equal(dispatchCatalogue(model,'s1').some(p=>p.id==='p1'),false);
+});
+
+test('reviewed name overrides persist only in order snapshots and remain idempotent',async()=>{
+ const h=await fixture({plan:true}),before=await h.read(),body=h.confirmation();body.rows[0].overrideName='  牛骨（本次配送）  ';body.rows[0].overridePrice=2800;
+ const res=await h.handle('confirm',body),data=await res.json();assert.equal(res.status,200,JSON.stringify(data));assert.equal(data.result.items[0].productName,'牛骨（本次配送）');assert.equal(data.result.items[0].productId,'p1');assert.equal(data.result.items[0].price,2800);
+ const after=await h.read();assert.equal(after.products.find(p=>p.id==='p1').name,'牛骨');assert.deepEqual(after.quotePlans,before.quotePlans);assert.equal(after.inventory.p1,70);
+ const model=Object.create(KitchenModel.prototype);model.state=after;assert.equal(orderSettlement(model,data.result).lines[0].name,'牛骨（本次配送）');
+ assert.equal((await h.handle('confirm',body)).status,200);assert.equal((await h.read()).orders.length,1);
+ body.rows[0].overrideName='另一名字';assert.equal((await h.handle('confirm',body)).status,409);
+ const next=await h.handle('confirm',h.confirmation());assert.equal((await next.json()).result.items[0].productName,'牛骨');
+});
+test('invalid or conflicting order names cannot alter inventory or create partial orders',async()=>{
+ const h=await fixture();
+ for(const name of ['', '   ', 123, null, 'x'.repeat(121), '第一行\n第二行']){const body=h.confirmation();body.rows[0].overrideName=name;assert.equal((await h.handle('confirm',body)).status,400,JSON.stringify(name));}
+ const duplicate=h.confirmation();duplicate.rows.push({...duplicate.rows[0],overrideName:'另一名字'});assert.equal((await h.handle('confirm',duplicate)).status,400);
+ assert.equal((await h.read()).orders.length,0);assert.equal((await h.read()).inventory.p1,100);
+});
+
+test('AI recognition cannot supply order-specific name or price overrides',()=>{
+ const value=normalizeDispatchDraft({rows:[{source:'牛骨2箱',productId:'p1',unit:'箱',qty:2,reason:'',overrideName:'改掉目录',overridePrice:1}],warnings:[]},[{id:'p1',units:[{unit:'箱'}]}]);
+ assert.equal(value.rows[0].overrideName,undefined);assert.equal(value.rows[0].overridePrice,undefined);
 });

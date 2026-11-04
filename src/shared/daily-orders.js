@@ -22,7 +22,7 @@ export function dailyOrderSummary(model,orders,issuer={}) {
     .sort((a,b)=>String(a.submittedAt||a.date||'').localeCompare(String(b.submittedAt||b.date||''))||a.id.localeCompare(b.id));
   const records=unique.map(order=>orderSettlement(model,order,issuer));
   const rawLines=records.flatMap(record=>record.lines.map((line,index)=>({...line,
-    perBase:record.order.items[index].perBase??null,
+    perBase:record.order.items.find(item=>item.productId===line.productId)?.perBase??null,
     sourceOrderId:record.id,sourceStage:record.order.stage,
   })));
   const priceGroups=new Map();

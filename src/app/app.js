@@ -1,3 +1,6 @@
+import {deliveryItems} from '../shared/fulfillment.js';
+import {installPackingSwipe} from '../ui/packing-swipe.js';
+import {downloadFile} from '../ui/file-delivery.js';
 import {mp, mj, me, t, tx, ta, setI18nText, configureLanguage, languagePicker, translatedError, getLocale} from "../i18n/index.js";
 import {sidebarBrandMarkup} from '../ui/sidebar-brand.js';
 import {topbarTools,notificationTool} from '../ui/topbar-tools.js';
@@ -149,9 +152,9 @@ function syncAccountProfiles({account,organization}={}) {
 }
 function dateLabel(date) { return new Date(date + 'T12:00:00+09:00').toLocaleDateString(getLocale(), { month: 'long', day: 'numeric', weekday: 'long', timeZone: 'Asia/Tokyo' }); }
 function dailyOrders() { return model.state.orders.filter(o => o.deliveryDate === ui.date); }
-function linePacked(line) { return line.packedQty === line.qty && line.packingConfirmed !== false; }
-function packedCount(order) { return order.items.filter(linePacked).length; }
-function packedPercent(order) { return order.items.length ? Math.round(packedCount(order) / order.items.length * 100) : 0; }
+function linePacked(line) { return !line.shortageExcluded && line.packedQty === line.qty && line.packingConfirmed !== false; }
+function packedCount(order) { return deliveryItems(order).filter(linePacked).length; }
+function packedPercent(order) { return deliveryItems(order).length ? Math.round(packedCount(order) / deliveryItems(order).length * 100) : 0; }
 function quoteStore() { return model.getStores().find(store => store.id === ui.quoteStore) || model.getStores()[0]; }
 function activeStore() { return model.getStores().find(store => store.id === model.state.activeStoreId) || model.getStores()[0]; }
 function clientStoreHeader(store = activeStore()) {
@@ -346,7 +349,7 @@ function clientOrderLine(item) {
   const product = model.getProduct(item.productId) || {};
   const name = item.productName || product.name || item.productId;
   const unit = item.unit || product.unit || '';
-  return `<div><span>${escape(product.icon || '')} ${escape(name)} <small>× ${item.qty} ${tx(unit)}</small></span><strong>${money(lineAmount(item))}</strong></div>`;
+  return `<div><span>${escape(product.icon || '')} ${escape(name)} <small>× ${item.qty} ${tx(unit)}</small></span><strong>${item.shortageExcluded?tx('缺货，本次不配送'):money(lineAmount(item))}</strong></div>`;
 }
 function clientOrdersPage() {
   const heading=titleHeading(tx('我的订单'),'',button(tx('继续订货'),'client-products','primary','','plus'));
@@ -408,7 +411,7 @@ function validQuantity(raw, product) {
   const n = Number(raw), factor = isWeightUnit(product.unit) ? 1000 : 1;
   return Number.isFinite(n) && n >= 0 && n < Number.MAX_SAFE_INTEGER / 1000 && Math.abs(n * factor - Math.round(n * factor)) < 1e-7;
 }
-function lineAmount(line) { return line.price === null || line.price === undefined ? null : Math.round(line.price * line.qty * 100) / 100; }
+function lineAmount(line) { if(line.shortageExcluded)return 0;return line.price === null || line.price === undefined ? null : Math.round(line.price * line.qty * 100) / 100; }
 function field(label, name, value = '', options = '') { return `<div class="field"><label for="field-${name}">${tx(label)}</label><input class="input" id="field-${name}" name="${name}" value="${escape(value)}" ${options}></div>`; }
 function fulfillmentSteps(order) {
   const current = stages.indexOf(order.stage);
@@ -418,15 +421,17 @@ function fulfillmentSteps(order) {
   }).join('')}</ol>`;
 }
 function orderActionHint(order) {
-  const remaining = order.items.length - packedCount(order);
+  const remaining = deliveryItems(order).length - packedCount(order);
+  if(!deliveryItems(order).length)return t('本单全部缺货，请恢复货品后再配送。');
   return ['pending', 'packing'].includes(order.stage) ? (remaining ? t('还有 {0} 种未配齐',[remaining]) : t('全部商品已配齐')) : order.stage === 'ready' ? t('已配齐，等待出发') : order.stage === 'delivering' ? t('已出发，等待门店签收') : t('门店已签收');
 }
 function orderDetailActions(order) {
   const next = stages[stages.indexOf(order.stage) + 1], editable = ['pending', 'packing'].includes(order.stage);
   const nextText = { packing: '开始配货', ready: '确认配货完成', delivering: '开始配送', delivered: '确认送达' };
-  return `<div class="order-action-progress"><strong data-packed-count>${tx("{0} / {1} 种已配齐", [packedCount(order), order.items.length])}</strong><span data-order-action-hint>${orderActionHint(order)}</span></div><div class="order-action-buttons">${(editable ? button(tx("记录缺货"), 'record-issue', 'secondary', `data-id="${order.id}"`, 'alert') : '')}${(next ? button(tx(nextText[next]), next === 'delivered' ? 'confirm-delivery' : 'stage', 'primary', `data-id="${order.id}" data-stage="${next}" ${next === 'ready' && order.items.some(line => !linePacked(line)) ? 'disabled' : ''}`, next === 'delivering' ? 'truck' : 'check') : `<span class="delivered-note">${tx("{0} 已完成配送", [icon('check')])}</span>`)}</div>`;
+  return `<div class="order-action-progress"><strong data-packed-count>${tx("{0} / {1} 种已配齐", [packedCount(order), deliveryItems(order).length])}</strong><span data-order-action-hint>${orderActionHint(order)}</span></div><div class="order-action-buttons">${(editable ? button(tx("记录缺货"), 'record-issue', 'secondary', `data-id="${order.id}"`, 'alert') : '')}${(next ? button(tx(nextText[next]), next === 'delivered' ? 'confirm-delivery' : 'stage', 'primary', `data-id="${order.id}" data-stage="${next}" ${next === 'ready' && (!deliveryItems(order).length || deliveryItems(order).some(line => !linePacked(line))) ? 'disabled' : ''}`, next === 'delivering' ? 'truck' : 'check') : `<span class="delivered-note">${tx("{0} 已完成配送", [icon('check')])}</span>`)}</div>`;
 }
 function packingNoteHTML(order,line,editable) {
+  if(line.shortageExcluded)return `<span>${escape(line.packingNote||'')}</span>`;
   const open=isPackingShortage(line),resolved=line.packingIssue?.type==='shortage'&&line.packingIssue?.status==='resolved';
   return `<span>${escape((line.packingNote || ''))}</span>${(open||resolved ? `<span class="packing-issue-state ${resolved?'is-resolved':''}">${(open ? tx("缺货待处理") : tx("缺货已处理"))}</span>` : '')}${(open&&editable ? `<button type="button" class="text-button" data-action="resolve-packing-issue" data-id="${escape(order.id)}" data-product="${escape(line.productId)}">${tx("标记已解决")}</button>` : '')}`;
 }
@@ -438,16 +443,16 @@ function orderIssueHTML(order) {
 function packingLine(order, line, editable) {
   const product = model.getProduct(line.productId), unit = line.unit || product.unit, complete = linePacked(line);
   const name = line.productName || product.name, note = line.packingNote || '';
-  return `<div class="detail-item order-line ${complete ? 'complete' : ''}" role="listitem" data-packing-product="${escape(line.productId)}"><div class="order-line-product">${(product.image ? `<img class="order-line-image" src="${escape(product.image)}" alt="" loading="lazy">` : `<span class="order-line-placeholder">${icon('box')}</span>`)}<div><strong>${escape(name)}</strong><span>${escape((line.spec || product.spec))} · ${(line.price == null ? tx("单价待确认") : money(line.price) + ' / ' + escape(unit))}</span></div></div><div class="packing-required"><span>${tx("需配")}</span><strong>${line.qty} <small>${tx(unit)}</small></strong></div><button class="packing-note-button icon-button ${note ? 'has-note' : ''}" data-action="packing-note" data-id="${escape(order.id)}" data-product="${escape(line.productId)}" ${ta("aria-label", "{0}{1}的异常备注", [(note ? mp("编辑") : mp("添加")), escape(name)])} ${ta("title", "异常备注")} ${editable ? '' : 'hidden'}>${icon('edit')}<span>${tx("备注")}</span></button><button class="packing-toggle" role="checkbox" aria-checked="${complete}" aria-label="${(complete ? t("取消配齐") : t("确认配齐"))}${escape(name)}" data-action="pack-line" data-id="${escape(order.id)}" data-product="${escape(line.productId)}" ${editable ? '' : 'disabled'}><span class="packing-checkbox">${icon('check')}</span></button><div class="packing-item-note packing-note-content" ${note ? '' : 'hidden'}>${packingNoteHTML(order,line,editable)}</div></div>`;
+  return `<div class="packing-swipe-row" role="listitem" ${editable?'data-packing-swipe':''}>${editable?`<button type="button" class="packing-shortage-action" data-action="packing-shortage" data-id="${escape(order.id)}" data-product="${escape(line.productId)}" data-excluded="${!line.shortageExcluded}" tabindex="-1" aria-hidden="true">${tx(line.shortageExcluded?'恢复配货':'缺货')}</button>`:''}<div class="detail-item order-line ${line.shortageExcluded?'is-shortage':''} ${complete ? 'complete' : ''}" data-packing-product="${escape(line.productId)}"><div class="order-line-product">${(product.image ? `<img class="order-line-image" src="${escape(product.image)}" alt="" loading="lazy">` : `<span class="order-line-placeholder">${icon('box')}</span>`)}<div><strong>${escape(name)}</strong><span>${escape((line.spec || product.spec))} · ${(line.price == null ? tx("单价待确认") : money(line.price) + ' / ' + escape(unit))}</span></div></div><div class="packing-required"><span>${tx(line.shortageExcluded?"缺货":"需配")}</span><strong>${line.qty} <small>${tx(unit)}</small></strong></div><button class="packing-note-button icon-button ${note ? 'has-note' : ''}" data-action="packing-note" data-id="${escape(order.id)}" data-product="${escape(line.productId)}" ${ta("aria-label", "{0}{1}的异常备注", [(note ? mp("编辑") : mp("添加")), escape(name)])} ${ta("title", "异常备注")} ${editable ? '' : 'hidden'}>${icon('edit')}<span>${tx("备注")}</span></button><button class="packing-toggle ${line.shortageExcluded?'is-shortage-restore':''}" role="${line.shortageExcluded?'button':'checkbox'}" ${line.shortageExcluded?'':`aria-checked="${complete}"`} ${ta('aria-label',line.shortageExcluded?'恢复{0}配货':complete?'取消配齐{0}':'确认配齐{0}',[escape(name)])} ${line.shortageExcluded?ta('title','恢复配货'):''} data-action="${line.shortageExcluded?'packing-shortage':'pack-line'}" data-excluded="false" data-id="${escape(order.id)}" data-product="${escape(line.productId)}" ${editable?'':'disabled'}><span class="packing-checkbox">${icon(line.shortageExcluded?'refresh':'check')}</span></button><div class="packing-item-note packing-note-content" ${note ? '' : 'hidden'}>${packingNoteHTML(order,line,editable)}</div></div></div>`;
 }
 function orderDetailPage() {
   const order = model.state.orders.find(order => order.id === ui.orderId);
   if (!order) return titleHeading(tx("货单详情"), '') + `<section class="section-card">${emptyState(tx("未找到这张货单"), '', 'clipboard')}${button(tx("返回订单"), 'order-list')}</section>`;
   const store = model.getStore(order.storeId), editable = ['pending', 'packing'].includes(order.stage);
   return `<div class="order-detail-page" data-order="${escape(order.id)}" data-stage="${order.stage}"><div class="order-detail-heading"><button class="icon-button order-back" data-action="order-list" ${ta("aria-label", "返回订单")}>${icon('arrow')}</button><div class="order-detail-title"><h1>${tx("货单详情")}</h1><span>${escape(order.id)}${(order.isDemo ? tx(" · 演示") : '')}</span></div><div class="order-detail-heading-actions">${button(tx("结算明细"),'settlement-detail','secondary',`data-id="${escape(order.id)}"`)}${button('PDF','order-pdf','secondary',`data-id="${escape(order.id)}"`,'download')}</div></div>
-  <section class="section-card order-detail-summary"><div class="order-detail-store"><div class="store-cell">${storeAvatar(store)}<div><h2>${escape(store.name)}</h2>${(store.deletedAt ? `<span class="cell-secondary">${tx("门店已删除")}</span>` : '')}</div></div><div class="order-summary-address">${icon('pin')}<span>${escape((store.address || t("地址待填写")))}</span></div><div data-order-status>${statusBadge(order.stage)}</div></div><dl class="order-detail-facts"><div><dt>${tx("配送日期")}</dt><dd>${order.deliveryDate}</dd></div><div><dt>${tx("联系人")}</dt><dd>${escape((store.contact || t("待填写")))}</dd></div><div><dt>${tx("联系电话")}</dt><dd>${escape((store.phone || t("待填写")))}</dd></div><div><dt>${tx("报价金额")}</dt><dd>${money(model.orderTotal(order))}${(model.orderUnquotedCount(order) ? `<small>${tx("{0} 项待报价", [model.orderUnquotedCount(order)])}</small>` : '')}</dd></div></dl><div class="order-detail-flow">${fulfillmentSteps(order)}</div>${(order.note && !order.isDemo ? `<div class="order-note">${icon('clipboard')} ${escape(order.note)}</div>` : '')}<div data-order-issue>${orderIssueHTML(order)}</div>${(order.deliveredAt ? `<div class="notice order-delivery-receipt">${icon('check')}<span>${tx("{0} 已送达{1}", [new Date(order.deliveredAt).toLocaleString(getLocale(), { timeZone: 'Asia/Tokyo' }), (order.receivedBy ? mj([mp(" · 签收人："), escape(order.receivedBy)]) : '')])}</span></div>` : '')}</section>
-  <aside class="order-context-bar" aria-hidden="true" hidden><div class="order-context-identity">${storeAvatar(store)}<div><strong>${escape(store.name)}</strong><span>${escape(order.id)} · ${order.deliveryDate}</span></div></div><div class="order-context-address">${icon('pin')}<span>${escape((store.address || t("地址待填写")))}</span></div><div class="order-context-progress"><span data-order-status>${statusBadge(order.stage)}</span><strong data-packed-count>${tx("{0} / {1} 种已配齐", [packedCount(order), order.items.length])}</strong></div></aside>
-  <section class="section-card order-packing-panel"><div class="order-packing-heading"><h2>${tx("配货清单")}</h2><span data-packed-count aria-live="polite">${tx("{0} / {1} 种已配齐", [packedCount(order), order.items.length])}</span></div><div class="progress-track"><div class="progress-fill" style="width:${packedPercent(order)}%"></div></div><div class="detail-items order-detail-items" role="list" ${ta("aria-label", "配货清单")}>${order.items.map(line => packingLine(order, line, editable)).join('')}</div></section><div class="order-detail-actions">${orderDetailActions(order)}</div></div>`;
+  <section class="section-card order-detail-summary"><div class="order-detail-store"><div class="store-cell">${storeAvatar(store)}<div><h2>${escape(store.name)}</h2>${(store.deletedAt ? `<span class="cell-secondary">${tx("门店已删除")}</span>` : '')}</div></div><div class="order-summary-address">${icon('pin')}<span>${escape((store.address || t("地址待填写")))}</span></div><div data-order-status>${statusBadge(order.stage)}</div></div><dl class="order-detail-facts"><div><dt>${tx("配送日期")}</dt><dd>${order.deliveryDate}</dd></div><div><dt>${tx("联系人")}</dt><dd>${escape((store.contact || t("待填写")))}</dd></div><div><dt>${tx("联系电话")}</dt><dd>${escape((store.phone || t("待填写")))}</dd></div><div><dt>${tx("报价金额")}</dt><dd data-order-amount>${money(model.orderTotal(order))}${(model.orderUnquotedCount(order) ? `<small>${tx("{0} 项待报价", [model.orderUnquotedCount(order)])}</small>` : '')}</dd></div></dl><div class="order-detail-flow">${fulfillmentSteps(order)}</div>${(order.note && !order.isDemo ? `<div class="order-note">${icon('clipboard')} ${escape(order.note)}</div>` : '')}<div data-order-issue>${orderIssueHTML(order)}</div>${(order.deliveredAt ? `<div class="notice order-delivery-receipt">${icon('check')}<span>${tx("{0} 已送达{1}", [new Date(order.deliveredAt).toLocaleString(getLocale(), { timeZone: 'Asia/Tokyo' }), (order.receivedBy ? mj([mp(" · 签收人："), escape(order.receivedBy)]) : '')])}</span></div>` : '')}</section>
+  <aside class="order-context-bar" aria-hidden="true" hidden><div class="order-context-identity">${storeAvatar(store)}<div><strong>${escape(store.name)}</strong><span>${escape(order.id)} · ${order.deliveryDate}</span></div></div><div class="order-context-address">${icon('pin')}<span>${escape((store.address || t("地址待填写")))}</span></div><div class="order-context-progress"><span data-order-status>${statusBadge(order.stage)}</span><strong data-packed-count>${tx("{0} / {1} 种已配齐", [packedCount(order), deliveryItems(order).length])}</strong></div></aside>
+  <section class="section-card order-packing-panel"><div class="order-packing-heading"><h2>${tx("配货清单")}</h2><span data-packed-count aria-live="polite">${tx("{0} / {1} 种已配齐", [packedCount(order), deliveryItems(order).length])}</span></div><div class="progress-track"><div class="progress-fill" style="width:${packedPercent(order)}%"></div></div><div class="detail-items order-detail-items" role="list" ${ta("aria-label", "配货清单")}>${order.items.map(line => packingLine(order, line, editable)).join('')}</div></section><div class="order-detail-actions">${orderDetailActions(order)}</div></div>`;
 }
 function openOrderDetail(id) {
   if (ui.role !== 'admin') throw new Error('配货管理仅供管理员操作。');
@@ -546,15 +551,11 @@ function switchStore(id) {
   if (Object.keys(model.state.cart).length) toast('已切换门店，原订货单已清空。');
   model.state.activeStoreId = id; model.state.cart = {}; model.state.cartUnits = {}; model.state.cartNote = ''; model.save(); ui.query = ''; render();
 }
-function download(name, contents, type = 'text/csv;charset=utf-8') {
-  const url = URL.createObjectURL(new Blob([contents], { type }));
-  const a = document.createElement('a'); a.href = url; a.download = name; a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-function csvCell(value) { if (typeof value === 'string' && /^[=+\-@]/.test(value)) value = String.fromCharCode(39) + value; return '"' + String(value ?? '').replaceAll('"', '""') + '"'; }
+const download=downloadFile;
+
 function exportOrders() {
   const rows = [['订单编号', '门店', '配送日期', '状态', '商品', '规格', '单位', '订购数量', '实配数量', '缺配数量', '报价单价JPY', '金额JPY', '备注']];
-  dailyOrders().forEach(o => o.items.forEach(i => { const p = model.getProduct(i.productId); rows.push([o.id, model.getStore(o.storeId).name, o.deliveryDate, labels[o.stage], p.name, p.spec, i.unit || p.unit, i.qty, i.packedQty, i.qty - i.packedQty, i.price === null ? '待报价' : i.price, lineAmount(i) === null ? '待报价' : lineAmount(i), o.note]); }));
+  dailyOrders().forEach(o => deliveryItems(o).forEach(i => { const p = model.getProduct(i.productId); rows.push([o.id, model.getStore(o.storeId).name, o.deliveryDate, labels[o.stage], p.name, p.spec, i.unit || p.unit, i.qty, i.packedQty, i.qty - i.packedQty, i.price === null ? '待报价' : i.price, lineAmount(i) === null ? '待报价' : lineAmount(i), o.note]); }));
   if (rows.length === 1) return toast('当前日期没有可导出的订单。', 'error');
   download(`倉流配货单-${ui.date}.csv`, '\uFEFF' + rows.map(r => r.map(csvCell).join(',')).join('\r\n'));
   toast('配货单已导出，可用 Excel 打开。');
@@ -614,7 +615,8 @@ function updatePacking(orderId) {
     detail.querySelector('.order-detail-flow').innerHTML = fulfillmentSteps(order);
     detail.querySelector('.order-detail-actions').innerHTML = orderDetailActions(order);
   }
-  detail.querySelectorAll('[data-packed-count]').forEach(el => { setI18nText(el, () => t("{0} / {1} 种已配齐", [packedCount(order), order.items.length]), "textContent"); });
+  const totalNode=detail.querySelector('[data-order-amount]');if(totalNode)totalNode.innerHTML=money(model.orderTotal(order))+(model.orderUnquotedCount(order)?`<small>${tx('{0} 项待报价',[model.orderUnquotedCount(order)])}</small>`:'');
+  detail.querySelectorAll('[data-packed-count]').forEach(el => { setI18nText(el, () => t("{0} / {1} 种已配齐", [packedCount(order), deliveryItems(order).length]), "textContent"); });
   detail.querySelector('[data-order-action-hint]').textContent = orderActionHint(order);
   detail.querySelector('.order-packing-panel > .progress-track .progress-fill').style.width = packedPercent(order) + '%';
   const editable = ['pending', 'packing'].includes(order.stage);
@@ -624,11 +626,20 @@ function updatePacking(orderId) {
     const check = row.querySelector('.packing-toggle'), complete = linePacked(line);
     const saving = packingSaves.has(orderId + ':' + line.productId);
     row.classList.toggle('complete', complete);
+    row.classList.toggle('is-shortage',Boolean(line.shortageExcluded));
+    const swipe=row.closest('.packing-swipe-row');if(swipe){swipe.toggleAttribute('data-packing-swipe',editable);if(!editable){swipe.classList.remove('is-open');const action=swipe.querySelector('.packing-shortage-action');if(action){action.disabled=true;action.tabIndex=-1;action.setAttribute('aria-hidden','true');}}}
     row.toggleAttribute('data-packing-saving', saving);
     row.setAttribute('aria-busy', String(saving));
-    check.setAttribute('aria-checked', String(complete));
+    const excluded=Boolean(line.shortageExcluded);
+    check.setAttribute('role',excluded?'button':'checkbox');
+    if(excluded)check.removeAttribute('aria-checked');else check.setAttribute('aria-checked',String(complete));
     check.disabled = !editable || saving;
-    check.setAttribute('aria-label', t(complete?'取消配齐{0}':'确认配齐{0}',[line.productName||model.getProduct(line.productId).name]));
+    check.dataset.action=excluded?'packing-shortage':'pack-line';check.dataset.excluded='false';
+    check.classList.toggle('is-shortage-restore',excluded);
+    check.innerHTML=`<span class="packing-checkbox">${icon(excluded?'refresh':'check')}</span>`;
+    check.setAttribute('aria-label',t(excluded?'恢复{0}配货':complete?'取消配齐{0}':'确认配齐{0}',[line.productName||model.getProduct(line.productId).name]));
+    if(excluded)check.title=t('恢复配货');else check.removeAttribute('title');
+    setI18nText(row.querySelector('.packing-required > span'),()=>t(excluded?'缺货':'需配'),'textContent');
     const note = line.packingNote || '', noteButton = row.querySelector('.packing-note-button');
     noteButton.hidden = !editable;
     noteButton.classList.toggle('has-note', Boolean(note));
@@ -641,7 +652,7 @@ function updatePacking(orderId) {
   const next = detail.querySelector('.order-detail-actions [data-action="stage"]');
   if (next && editable) {
     next.dataset.stage = order.stage === 'pending' ? 'packing' : 'ready';
-    next.disabled = [...packingSaves.values()].some(save => save.orderId === orderId) || (order.stage === 'packing' && packedCount(order) !== order.items.length);
+    next.disabled = [...packingSaves.values()].some(save => save.orderId === orderId) || (order.stage === 'packing' && (!deliveryItems(order).length || packedCount(order) !== deliveryItems(order).length));
     next.innerHTML = icon('check') + (order.stage === 'pending' ? '开始配货' : '确认配货完成');
   }
 }
@@ -666,7 +677,7 @@ async function runAction(action, el) {
     accountsUI.openStoreTeam(id);nav('team');history.replaceState(null,'','?page=team&store='+encodeURIComponent(id));return;
   }
   if(action==='reload-report-history' && isCloud) {model.reportHistoryError='';render();return;}
-  const adminActions = ['invite-store', 'store-prices', 'show-store-code', 'copy-store-code', 'pack-line', 'packing-note', 'resolve-packing-issue', 'resolve-order-issue', 'stage', 'confirm-delivery', 'record-issue', 'edit-price', 'stock', 'add-store', 'edit-store', 'delete-store', 'confirm-delete-store', 'add-product', 'import-products', 'download-template', 'export', 'view-orders', 'reset', 'reset-confirm'];
+  const adminActions = ['invite-store', 'store-prices', 'show-store-code', 'copy-store-code', 'packing-shortage', 'pack-line', 'packing-note', 'resolve-packing-issue', 'resolve-order-issue', 'stage', 'confirm-delivery', 'record-issue', 'edit-price', 'stock', 'add-store', 'edit-store', 'delete-store', 'confirm-delete-store', 'add-product', 'import-products', 'download-template', 'export', 'view-orders', 'reset', 'reset-confirm'];
   if (ui.role !== 'admin' && adminActions.includes(action)) throw new Error('此操作仅供管理员使用。');
   if (isCloud && principal.role === 'store' && [...adminActions, 'role-admin'].includes(action)) throw new Error('此操作需要管理员权限。');
   if (isCloud && ['reset', 'reset-confirm'].includes(action)) throw new Error('线上工作台不支持恢复演示数据。');
@@ -675,6 +686,7 @@ async function runAction(action, el) {
     if(!dispatchAllowed())throw new Error('开货纳品未开启，请联系平台。');
     return dispatchUI.handleAction(action,el);
   }
+  if(action.startsWith('file-delivery-'))return settlementUI.handleAction(action,el);
   if(await notificationsUI?.handleAction(action,el))return;
   if(action==='resolve-packing-issue'||action==='resolve-order-issue') {
     if(action==='resolve-packing-issue')await model.resolvePackingIssue(id,el.dataset.product);else await model.resolveOrderIssue(id);
@@ -746,12 +758,26 @@ async function runAction(action, el) {
     await savePackingCompletion(id, line.productId, !linePacked(line));
     return;
   }
+  if(action==='packing-shortage'){
+    const order=model.state.orders.find(order=>order.id===id),line=order?.items.find(item=>item.productId===el.dataset.product);
+    if(!line||!['pending','packing'].includes(order.stage))throw new Error('当前订单不可修改配货。');
+    const excluded=el.dataset.excluded==='true';el.disabled=true;
+    try{
+      await model.setPackingShortage(id,line.productId,excluded,line.packingVersion||0);
+      if(el.closest('#overlay-root'))closeOverlay();
+      const current=model.state.orders.find(order=>order.id===id),updated=current.items.find(item=>item.productId===line.productId);
+      const row=document.querySelector(`[data-packing-product="${CSS.escape(line.productId)}"]`);
+      if(row){row.closest('.packing-swipe-row').outerHTML=packingLine(current,updated,true);updatePacking(id);document.querySelector(`[data-packing-product="${CSS.escape(line.productId)}"] .packing-note-button`)?.focus({preventScroll:true});}
+      else render();notificationsUI?.refresh();toast(excluded?'已记录缺货，本次不配送、不计费。':'已恢复配货，请重新核对。');
+    }finally{if(el.isConnected)el.disabled=false;}
+    return;
+  }
   if (action === 'packing-note') {
     const order = model.state.orders.find(order => order.id === id), line = order?.items.find(item => item.productId === el.dataset.product);
     if (!line || !['pending','packing'].includes(order.stage)) throw new Error('当前订单不可修改配货备注。');
     const product = model.getProduct(line.productId);
     const noteType=line.packingIssue?.type||(isPackingShortage(line)||!line.packingNote?'shortage':'other');
-    modal(tx("异常备注"), `<p class="modal-intro">${tx("{0} · 需配 {1} {2}", [escape(line.productName || product.name), line.qty, escape(line.unit || product.unit)])}</p><input type="hidden" name="orderId" value="${escape(id)}"><input type="hidden" name="productId" value="${escape(line.productId)}"><div class="field"><label for="packing-note-type">${tx("类型")}</label><select class="input" name="type" id="packing-note-type"><option value="shortage" ${noteType==='shortage'?'selected':''}>${tx("缺货")}</option><option value="other" ${noteType==='other'?'selected':''}>${tx("普通备注")}</option></select></div><div class="field"><label for="packing-note">${tx("备注")}</label><textarea class="input" name="note" id="packing-note" rows="3" maxlength="1000" ${ta("placeholder", "例如：缺货 2 袋，等待补货")}>${escape((line.packingNote || ''))}</textarea></div>`, button(tx("取消"), 'close', 'secondary') + `<button type="submit" class="btn btn-primary">${tx("保存备注")}</button>`, 'packing-note-form');
+    modal(tx("异常备注"), `<p class="modal-intro">${tx("{0} · 需配 {1} {2}", [escape(line.productName || product.name), line.qty, escape(line.unit || product.unit)])}</p><input type="hidden" name="orderId" value="${escape(id)}"><input type="hidden" name="productId" value="${escape(line.productId)}"><div class="field"><label for="packing-note-type">${tx("类型")}</label><select class="input" name="type" id="packing-note-type"><option value="shortage" ${noteType==='shortage'?'selected':''}>${tx("缺货")}</option><option value="other" ${noteType==='other'?'selected':''}>${tx("普通备注")}</option></select></div><div class="field"><label for="packing-note">${tx("备注")}</label><textarea class="input" name="note" id="packing-note" rows="3" maxlength="1000" ${ta("placeholder", "例如：缺货 2 袋，等待补货")}>${escape((line.packingNote || ''))}</textarea></div>`, button(tx("取消"), 'close', 'secondary') + button(tx(line.shortageExcluded?'恢复配货':'整项缺货'), 'packing-shortage', 'secondary', `type="button" data-id="${escape(id)}" data-product="${escape(line.productId)}" data-excluded="${!line.shortageExcluded}"`) + `<button type="submit" class="btn btn-primary">${tx("保存备注")}</button>`, 'packing-note-form');
     return;
   }
   if (action === 'stage') {
@@ -1071,3 +1097,5 @@ if (isCloud) {
   window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
   document.addEventListener('visibilitychange', refreshCloudState);
 }
+
+installPackingSwipe(document);

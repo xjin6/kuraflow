@@ -1,13 +1,13 @@
 import {test} from 'node:test';import assert from 'node:assert/strict';import {build} from 'esbuild';import {JSDOM} from 'jsdom';
 const bundle=(await build({entryPoints:['src/features/orders/dispatch-ui.js'],bundle:true,write:false,format:'iife',globalName:'Dispatch',logLevel:'silent'})).outputFiles[0].text;
 const catalogue=[{id:'p1',name:'牛骨 <script>x</script>',spec:'15kg/箱',units:[{unit:'KG',perBase:1,price:200,taxBasis:'exclusive',taxRate:.08},{unit:'箱',perBase:1/15,price:3000,taxBasis:'exclusive',taxRate:.08}]}];
-async function setup(t,{draft={},saveError=false,pdfError=false,savedItems=null,recognizeWait=false,prepareAttachment,uploadWait=false}={}){
+async function setup(t,{draft={},saveError=false,pdfError=false,savedItems=null,recognizeWait=false,prepareAttachment,uploadWait=false,uploadFailure=null}={}){
  const dom=new JSDOM('<main></main><div id="overlay"></div>',{url:'https://dispatch.test/?page=dispatch',runScripts:'outside-only'});t.after(()=>dom.window.close());const w=dom.window,ui={role:'admin',page:'dispatch'},principal={tenantId:'t1',userId:'u1'},calls=[],exports=[],prints=[];
  w.sessionStorage.setItem('kuraflow-dispatch:'+JSON.stringify(['t1','u1']),JSON.stringify({storeId:'s1',deliveryDate:'2026-10-30',text:'牛骨2箱',note:'',attachments:[],rows:[{source:'牛骨2箱',productId:'p1',unit:'箱',qty:2,reason:'',reviewed:false}],warnings:[],catalogue,acknowledged:false,...draft}));w.structuredClone=structuredClone;w.eval(bundle);
  const model={state:{orders:[]},getStores:()=>[{id:'s1',name:'门店 A'},{id:'s2',name:'门店 B'}],getStore:id=>({id,name:'门店 A'}),getProduct:id=>({id,name:'牛骨'}),refresh:async()=>{},confirmDispatchOrder:async body=>{calls.push(['save',body]);if(saveError)throw new Error('network interrupted');const order={id:'order-1',storeId:'s1',deliveryDate:body.deliveryDate,stage:'pending',entrySource:{documentTemplate:body.documentTemplate},items:savedItems||[{productId:'p1',productName:'牛骨',category:'冷冻品',unit:'箱',qty:2,price:3000,taxBasis:'exclusive',taxRate:.08}]};model.state.orders.push(order);return order;}};
  let api;const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));const button=(label,action,type,extra='')=>`<button data-action="${action}" ${extra}>${label}</button>`;
  const render=()=>{w.document.querySelector('main').innerHTML=api.page();};
- api=w.Dispatch.createDispatchUI({model,ui,principal,escape:esc,money:n=>'¥'+n,button,icon:()=>'',today:'2026-10-29',titleHeading:t=>`<h1>${t}</h1>`,render,modal:(title,body,footer)=>w.document.querySelector('#overlay').innerHTML=`<h2>${title}</h2>${body}${footer}`,closeOverlay:()=>w.document.querySelector('#overlay').innerHTML='',prepareAttachment:prepareAttachment|| (async file=>({id:'attachment-'+file.name,name:file.name,kind:'image'})),request:async(path,body,options={})=>{calls.push([path,body]);if(path==='/api/flow/dispatch/status')return {enabled:true,available:true,model:'fixture-model'};if(path==='/api/flow/dispatch/attachments'){if(uploadWait)await new Promise((resolve,reject)=>options.signal.addEventListener('abort',()=>reject(options.signal.reason),{once:true}));return {attachment:{id:body.id,name:body.name,kind:body.kind}};}if(path.endsWith('/recognize')&&recognizeWait)return new Promise((resolve,reject)=>options.signal.addEventListener('abort',()=>reject(options.signal.reason),{once:true}));if(path.endsWith('/recognize'))return {draft:{rows:[{source:'不明商品 2',productId:'',unit:'',qty:2,reason:'名称不明确'}],warnings:['请核对单位']},catalogue};throw new Error(path);},printRecords:async entries=>{prints.push(...entries);if(pdfError)throw new Error('Print failure');},exportRecords:async entries=>{exports.push(...entries.map(entry=>entry.record));if(pdfError)throw new Error('PDF failure');}});
+ api=w.Dispatch.createDispatchUI({model,ui,principal,escape:esc,money:n=>'¥'+n,button,icon:()=>'',today:'2026-10-29',titleHeading:t=>`<h1>${t}</h1>`,render,modal:(title,body,footer)=>w.document.querySelector('#overlay').innerHTML=`<h2>${title}</h2>${body}${footer}`,closeOverlay:()=>w.document.querySelector('#overlay').innerHTML='',prepareAttachment:prepareAttachment|| (async file=>({id:'attachment-'+file.name,name:file.name,kind:'image'})),request:async(path,body,options={})=>{calls.push([path,body]);if(path==='/api/flow/dispatch/status')return {enabled:true,available:true,model:'fixture-model'};if(path==='/api/flow/dispatch/attachments'){if(uploadFailure){const failure=uploadFailure;uploadFailure=null;throw failure;}if(uploadWait)await new Promise((resolve,reject)=>options.signal.addEventListener('abort',()=>reject(options.signal.reason),{once:true}));return {attachment:{id:body.id,name:body.name,kind:body.kind}};}if(path.endsWith('/recognize')&&recognizeWait)return new Promise((resolve,reject)=>options.signal.addEventListener('abort',()=>reject(options.signal.reason),{once:true}));if(path.endsWith('/recognize'))return {draft:{rows:[{source:'不明商品 2',productId:'',unit:'',qty:2,reason:'名称不明确'}],warnings:['请核对单位']},catalogue};throw new Error(path);},printRecords:async entries=>{prints.push(...entries);if(pdfError)throw new Error('Print failure');},exportRecords:async entries=>{exports.push(...entries.map(entry=>entry.record));if(pdfError)throw new Error('PDF failure');}});
  render();await new Promise(resolve=>setTimeout(resolve,0));return {w,api,ui,calls,exports,prints,render};
 }
 test('review is read-only until explicit confirmation, saved PDF failures retain an export-only receipt',async t=>{
@@ -52,7 +52,7 @@ test('stopping recognition preserves the draft without a false network error',as
  assert.equal(h.w.document.querySelector('.dispatch-error'),null);assert.equal(h.w.document.querySelector('[data-dispatch-field="text"]').value,'牛骨2箱');assert.equal(h.calls.filter(x=>x[0]==='save').length,0);
 });
 
-const settle=()=>new Promise(resolve=>setTimeout(resolve,0));
+const settle=()=>new Promise(resolve=>setTimeout(resolve,15));
 function transfer(h,type,files,extra={}){
  const data={files,items:[],types:files.length?['Files']:[],...extra};
  const event={type,target:h.w.document.querySelector('.dispatch-upload'),preventDefault(){this.prevented=true;},...(type==='paste'?{clipboardData:data}:{dataTransfer:data})};
@@ -128,4 +128,24 @@ test('reset and unit changes clear one-off price, while blank input cannot be co
  const unit=h.w.document.querySelector('[data-dispatch-field="unit"]');unit.value='KG';await h.api.handleChange(unit);
  assert.equal(h.w.document.querySelector('[data-dispatch-field="overridePrice"]').value,'200');
  assert.equal(h.w.document.querySelector('[data-action="dispatch-reset-price"]').hidden,true);
+});
+
+test('interrupted attachment response retries the same payload once, but permission errors do not retry',async t=>{
+ const h=await setup(t,{uploadFailure:new Error('服务器响应未完整接收，请重试。')});
+ const field=h.w.document.querySelector('#dispatch-files');Object.defineProperty(field,'files',{value:[new h.w.File(['x'],'photo.heic',{type:'image/heic'})]});
+ await h.api.handleChange(field);const calls=h.calls.filter(([path])=>path==='/api/flow/dispatch/attachments');assert.equal(calls.length,2);assert.strictEqual(calls[0][1],calls[1][1]);assert.equal(h.w.document.querySelectorAll('.dispatch-file').length,1);
+ const denied=await setup(t,{uploadFailure:Object.assign(new Error('禁止'),{status:403})}),input=denied.w.document.querySelector('#dispatch-files');Object.defineProperty(input,'files',{value:[new denied.w.File(['x'],'photo.jpg',{type:'image/jpeg'})]});await denied.api.handleChange(input);assert.equal(denied.calls.filter(([path])=>path==='/api/flow/dispatch/attachments').length,1);
+});
+
+test('order name edits preserve the input and appear escaped in confirmation; row deletion persists',async t=>{
+ const h=await setup(t),input=h.w.document.querySelector('[data-dispatch-field="overrideName"]');input.value='牛骨 <img src=x>';
+ h.api.handleInput(input);await h.api.handleChange(input);assert.strictEqual(h.w.document.querySelector('[data-dispatch-field="overrideName"]'),input);
+ assert.equal(JSON.parse(h.w.sessionStorage.getItem('kuraflow-dispatch:'+JSON.stringify(['t1','u1']))).rows[0].overrideName,'牛骨 <img src=x>');
+ await h.api.handleAction('dispatch-review',{});assert.match(h.w.document.querySelector('#overlay').textContent,/牛骨 <img src=x>/);assert.equal(h.w.document.querySelector('#overlay img'),null);
+ await h.api.handleAction('dispatch-remove-row',{dataset:{index:'0'}});assert.equal(h.w.document.querySelectorAll('.dispatch-line').length,0);assert.equal(JSON.parse(h.w.sessionStorage.getItem('kuraflow-dispatch:'+JSON.stringify(['t1','u1']))).rows.length,0);
+});
+test('changing catalogue product clears the old order name and one-off price',async t=>{
+ const h=await setup(t,{draft:{rows:[{source:'牛骨',productId:'p1',unit:'箱',qty:1,overrideName:'临时名字',overridePrice:123,reviewed:true}]}});
+ const product=h.w.document.querySelector('[data-dispatch-field="productId"]');product.value='';await h.api.handleChange(product);
+ const row=JSON.parse(h.w.sessionStorage.getItem('kuraflow-dispatch:'+JSON.stringify(['t1','u1']))).rows[0];assert.equal(row.overrideName,undefined);assert.equal(row.overridePrice,undefined);assert.equal(row.unit,'');
 });

@@ -1,3 +1,4 @@
+import {dispatchName} from './dispatch-name.js';
 import {isWeightUnit} from './data.js';
 import {dispatchRowPrice,hasDispatchPrice} from './dispatch-price.js';
 
@@ -24,7 +25,7 @@ export function normalizeDispatchDraft(value,catalogue) {
 
 export function dispatchRowsToOrder(rows,catalogue) {
   if(!Array.isArray(rows)||!rows.length||rows.length>100)fail('请添加 1～100 行货品。');
-  const cart=Object.create(null),units=Object.create(null),expectedQuotes=Object.create(null),priceOverrides=Object.create(null),linePrices=Object.create(null),sources=[];
+  const cart=Object.create(null),units=Object.create(null),expectedQuotes=Object.create(null),priceOverrides=Object.create(null),nameOverrides=Object.create(null),lineNames=Object.create(null),linePrices=Object.create(null),sources=[];
   for(const row of rows) {
     const product=catalogue.find(p=>p.id===row.productId),quote=product?.units.find(q=>q.unit===row.unit);
     if(!product||!quote)fail('请为每一行选择有效商品和单位。');
@@ -35,11 +36,14 @@ export function dispatchRowsToOrder(rows,catalogue) {
     if(price===null||!Number.isFinite(price))fail('存在尚未报价的单位，请先在报价管理中设置。');
     if(units[product.id]&&units[product.id]!==row.unit)fail('同一商品请统一单位后再保存。');
     if(Object.hasOwn(linePrices,product.id)&&linePrices[product.id]!==price)fail('同一商品的本次单价不一致，请统一后再保存。');
+    const name=Object.hasOwn(row,'overrideName')?dispatchName(row.overrideName):null;
+    if(Object.hasOwn(lineNames,product.id)&&lineNames[product.id]!==name)fail('同一商品的本次品名不一致，请统一后再保存。');
+    lineNames[product.id]=name;if(name!==null)nameOverrides[product.id]=name;
     linePrices[product.id]=price;
     if(hasDispatchPrice(row))priceOverrides[product.id]=price;
     cart[product.id]=Math.round(((cart[product.id]||0)+qty)*factor)/factor;units[product.id]=row.unit;
     expectedQuotes[product.id]={...quote};
     sources.push({productId:product.id,unit:row.unit,qty,source:String(row.source||'').slice(0,500)});
   }
-  return {cart,units,expectedQuotes,priceOverrides,sources};
+  return {cart,units,expectedQuotes,priceOverrides,nameOverrides,sources};
 }

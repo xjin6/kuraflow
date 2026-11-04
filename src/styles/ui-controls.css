@@ -126,3 +126,9 @@
   .ui-calendar-footer button { min-height:34px; font-size:13px; }
 }
 @media(prefers-reduced-motion:reduce) { .ui-date-trigger { transition:none; } }
+
+.file-delivery-files p { overflow-wrap: anywhere; margin: 8px 0; }
+
+.file-delivery-row { display:flex;align-items:center;gap:8px; }
+.file-delivery-row p { flex:1;min-width:0; }
+.file-delivery-row > div { display:flex;flex:none;gap:4px; }

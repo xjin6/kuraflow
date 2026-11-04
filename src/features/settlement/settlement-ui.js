@@ -1,3 +1,4 @@
+import {createFileDelivery,pdfFile} from '../../ui/file-delivery.js';
 import {openPDFPrintWindow} from '../../ui/pdf-print.js';
 import {t, tx, ta, setI18nText} from "../../i18n/index.js";
 import { orderMonth, orderSettlement, settlementOrders, settlementSummary, monthlySettlement } from '../../shared/settlement-data.js';
@@ -5,6 +6,7 @@ import {documentRecords,documentTemplate} from '../../shared/document-templates.
 
 export function createSettlementUI(ctx) {
   const { model, ui, escape:esc, money, button, icon, modal, activeStore, storeAvatar, company } = ctx;
+  const delivery=createFileDelivery(ctx);
   const stages = {pending:'待配货',packing:'配货中',ready:'待配送',delivering:'配送中',delivered:'已送达'};
   const issuer = () => ({...company,...model.state.settings?.issuer,name:model.state.settings?.companyName || company.name});
   const ownStore = () => ui.role === 'client' ? activeStore().id : ui.settlementStore || '';
@@ -64,7 +66,9 @@ export function createSettlementUI(ctx) {
       const {createOrderPDF}=await import('./order-pdf.js');
       if(ctx.getDocumentProfile)record.issuer=(await ctx.getDocumentProfile()).issuer;
       const bytes=await createOrderPDF(record);
-      ctx.download((filename||`${record.store.name}_${record.order.deliveryDate}_${record.id}_纳品书.pdf`).replace(/[\\/:*?"<>|]/g,'_'),bytes,'application/pdf');
+      const file=pdfFile(filename||pdfFilename(record),bytes);
+      if(delivery.present([file]))return;
+      ctx.download(file.name,bytes,'application/pdf');
       ctx.toast('PDF 已导出。');
     } finally { if(el.isConnected){el.disabled=false;el.innerHTML=original;} }
   }
@@ -84,7 +88,9 @@ export function createSettlementUI(ctx) {
         files[pdfFilename(value,t(label)).replace(/[\\/:*?"<>|]/g,'_')]=await createOrderPDF(value);
       }
       const record=entries[0].record,filename=`${record.store.name}_${record.order.deliveryDate}_${record.id}_纳品书.zip`.replace(/[\\/:*?"<>|]/g,'_');
-      ctx.download(filename,zipSync(files,{level:0}),'application/zip');ctx.toast('纳品书已导出。');
+      const pdfs=Object.entries(files).map(([name,bytes])=>pdfFile(name,bytes)),zip=zipSync(files,{level:0});
+      if(delivery.present(pdfs,new File([zip],filename,{type:'application/zip'})))return;
+      ctx.download(filename,zip,'application/zip');ctx.toast('纳品书已导出。');
     }finally{if(el.isConnected){el.disabled=false;el.innerHTML=original;}}
   }
   async function printRecords(entries,el) {
@@ -101,6 +107,7 @@ export function createSettlementUI(ctx) {
     finally{if(el.isConnected){el.disabled=false;el.innerHTML=original;}}
   }
   async function handleAction(action,el) {
+    if(action.startsWith('file-delivery-'))return delivery.handleAction(action,el);
     if(action==='store-settlement') {
       if(ui.role!=='admin')throw new Error('仅管理员可访问门店结算。');
       ui.settlementStore=el.dataset.id;ui.settlementMonth='';ui.settlementView='orders';ui.settlementDemo=el.dataset.demo==='1';

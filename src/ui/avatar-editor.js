@@ -1,6 +1,5 @@
+import {IMAGE_ACCEPT,readLocalImage,cropJPEG} from './image-file.js';
 import {t, tx, ta, setI18nText} from "../i18n/index.js";
-const MAX_BYTES=200*1024;
-const MIME_TYPES=new Set(['image/png','image/jpeg','image/webp']);
 
 export function safeAvatarUrl(value) {
   if(typeof value!=='string'||!value.startsWith('/api/')||value.length>700)return '';
@@ -23,7 +22,7 @@ export function createAvatarEditor(ctx) {
     const next={kind:options.kind==='organization'?'organization':'account',id:options.id,name:options.name||'头像',version:Number.isSafeInteger(options.avatarVersion)?options.avatarVersion:0,image:safeAvatarUrl(options.avatarUrl)||null,source:null,crop:null,busy:false,changed:false};
     if(!next.id)throw new Error('缺少头像所属账号，请刷新后重试。');
     const title=next.kind==='organization'?'厨房头像':'个人头像';
-    modal(title,`<div class="avatar-editor"><div class="avatar-editor-identity"><div class="avatar-editor-preview ${next.kind==='organization'?'is-organization':''}" id="avatar-preview">${imageMarkup(next.image,next.name)}</div><div><strong>${esc(next.name)}</strong><div class="avatar-editor-actions">${button((next.image ? tx("更换图片") : tx("上传图片")),'accounts-avatar-choose','secondary','type="button"')}${button(tx("裁剪"),'accounts-avatar-recrop','ghost',`type="button" ${next.image?'':'hidden'}`)}${button(tx("移除"),'accounts-avatar-remove','ghost',`type="button" ${next.image?'':'hidden'}`)}</div></div></div><input id="account-avatar-file" type="file" accept="image/png,image/jpeg,image/webp" hidden><div class="avatar-crop" id="avatar-crop" hidden><canvas id="avatar-crop-canvas" width="320" height="320" tabindex="0" role="img" ${ta("aria-label", "正方形头像裁剪，可拖动或使用方向键调整")}></canvas><div class="avatar-crop-controls"><label for="avatar-crop-zoom">${tx("缩放")}</label><input type="range" id="avatar-crop-zoom" min="1" max="3" step="0.01" value="1"><output id="avatar-crop-scale" for="avatar-crop-zoom">100%</output></div><div class="avatar-crop-actions">${button(tx("取消裁剪"),'accounts-avatar-cancel-crop','secondary','type="button"')}${button(tx("使用此裁剪"),'accounts-avatar-apply-crop','primary','type="button"')}</div></div><p class="form-hint">${tx("JPG、PNG 或 WebP，最大 5 MB。上传后裁剪为正方形。")}</p><p id="avatar-editor-error" class="accounts-form-error" role="alert"></p></div>`,button(tx("取消"),'close','secondary','type="button"')+`<button type="submit" class="btn btn-primary" disabled>${tx("保存头像")}</button>`,'accounts-avatar-form');
+    modal(title,`<div class="avatar-editor"><div class="avatar-editor-identity"><div class="avatar-editor-preview ${next.kind==='organization'?'is-organization':''}" id="avatar-preview">${imageMarkup(next.image,next.name)}</div><div><strong>${esc(next.name)}</strong><div class="avatar-editor-actions">${button((next.image ? tx("更换图片") : tx("上传图片")),'accounts-avatar-choose','secondary','type="button"')}${button(tx("裁剪"),'accounts-avatar-recrop','ghost',`type="button" ${next.image?'':'hidden'}`)}${button(tx("移除"),'accounts-avatar-remove','ghost',`type="button" ${next.image?'':'hidden'}`)}</div></div></div><input id="account-avatar-file" type="file" accept="${IMAGE_ACCEPT}" hidden><div class="avatar-crop" id="avatar-crop" hidden><canvas id="avatar-crop-canvas" width="320" height="320" tabindex="0" role="img" ${ta("aria-label", "正方形头像裁剪，可拖动或使用方向键调整")}></canvas><div class="avatar-crop-controls"><label for="avatar-crop-zoom">${tx("缩放")}</label><input type="range" id="avatar-crop-zoom" min="1" max="3" step="0.01" value="1"><output id="avatar-crop-scale" for="avatar-crop-zoom">100%</output></div><div class="avatar-crop-actions">${button(tx("取消裁剪"),'accounts-avatar-cancel-crop','secondary','type="button"')}${button(tx("使用此裁剪"),'accounts-avatar-apply-crop','primary','type="button"')}</div></div><p class="form-hint">${tx("JPG、PNG、WebP 或 HEIC，最大 10 MB。上传后裁剪为正方形。")}</p><p id="avatar-editor-error" class="accounts-form-error" role="alert"></p></div>`,button(tx("取消"),'close','secondary','type="button"')+`<button type="submit" class="btn btn-primary" disabled>${tx("保存头像")}</button>`,'accounts-avatar-form');
     state=next;next.form=document.getElementById('accounts-avatar-form');
     if(!next.form)return;
     next.form.closest('.modal')?.classList.add('accounts-avatar-modal');
@@ -46,18 +45,14 @@ export function createAvatarEditor(ctx) {
     form.setAttribute('aria-busy',String(current.busy));
   }
   async function selectFile(current,input) {
-    const file=input.files?.[0];input.value='';if(!file||!active(current)||current.busy)return;
+    const file=input.files?.[0];if(!file||!active(current)||current.busy)return;
     error(current,'');current.busy=true;sync(current);
     try {
-      if(!MIME_TYPES.has(file.type))throw new Error('请选择 JPG、PNG 或 WebP 图片。');
-      if(file.size>5*1024*1024)throw new Error('图片不能超过 5 MB。');
-      const url=URL.createObjectURL(file),image=new Image();
-      try{image.src=url;await image.decode();}finally{URL.revokeObjectURL(url);}
+      const image=await readLocalImage(file);
       if(!active(current))return;
-      if(!image.naturalWidth||!image.naturalHeight||image.naturalWidth*image.naturalHeight>40000000)throw new Error('请使用 4000 万像素以内的图片。');
       beginCrop(current,image);
     }catch(failure){error(current,failure.message||'图片读取失败，请重试。');}
-    finally{current.busy=false;sync(current);}
+    finally{input.value='';current.busy=false;sync(current);}
   }
   async function recrop(current) {
     if(!active(current)||!current.image||current.busy)return;
@@ -89,9 +84,7 @@ export function createAvatarEditor(ctx) {
     canvas.addEventListener('keydown',event=>{if(!current.crop||!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(event.key))return;event.preventDefault();const axis=['ArrowLeft','ArrowRight'].includes(event.key)?'x':'y';current.crop[axis]=clamp(current.crop[axis]+(['ArrowRight','ArrowDown'].includes(event.key)?.025:-.025));draw(current);});
   }
   function applyCrop(current){
-    const canvas=current.form.querySelector('#avatar-crop-canvas');let quality=.9,image=canvas.toDataURL('image/webp',quality);
-    while(atob(image.split(',')[1]).length>MAX_BYTES&&quality>.35){quality-=.1;image=canvas.toDataURL('image/webp',quality);}
-    if(atob(image.split(',')[1]).length>MAX_BYTES)throw new Error('头像内容过于复杂，请选择其他图片。');
+    const canvas=current.form.querySelector('#avatar-crop-canvas'),image=cropJPEG(canvas);
     current.image=image;current.source=current.crop.image;current.crop=null;current.changed=true;error(current,'');sync(current);
   }
   async function handleAction(action){

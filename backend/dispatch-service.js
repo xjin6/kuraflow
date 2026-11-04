@@ -44,10 +44,10 @@ export async function handleDispatch({kind,request,env,principal,identity,store,
       // Shape the submitted, reviewed quote snapshot here. The repository
       // validates it against current data after checking a prior saved receipt.
       const claims=Object.entries(body.expectedQuotes).map(([id,quote])=>({id,units:[quote]}));
-      const {cart,units,sources,priceOverrides}=dispatchRowsToOrder(body.rows,claims);
+      const {cart,units,sources,priceOverrides,nameOverrides}=dispatchRowsToOrder(body.rows,claims);
       const guard=await accountMutationGuard(request,env,principal);
       guard.sql+=' AND EXISTS(SELECT 1 FROM tenant_features f JOIN tenant_dispatch_features d ON d.tenant_id=f.tenant_id WHERE f.tenant_id=? AND f.version=? AND d.enabled=1)';guard.params.push(principal.tenantId,initialPolicy.version);
-      const command={type:'createDispatchOrder',idempotencyKey:'dispatch:'+body.requestId,expectedQuotes:body.expectedQuotes,args:[body.storeId,cart,body.deliveryDate,body.note,units,{text:body.text,sources,...(Object.keys(priceOverrides).length?{priceOverrides}:{}),documentTemplate:body.documentTemplate??'general',attachments:attachments.map(({id,name,kind,pages})=>({id,name,kind,pages}))}]};
+      const command={type:'createDispatchOrder',idempotencyKey:'dispatch:'+body.requestId,expectedQuotes:body.expectedQuotes,args:[body.storeId,cart,body.deliveryDate,body.note,units,{text:body.text,sources,...(Object.keys(nameOverrides).length?{nameOverrides}:{}),...(Object.keys(priceOverrides).length?{priceOverrides}:{}),documentTemplate:body.documentTemplate??'general',attachments:attachments.map(({id,name,kind,pages})=>({id,name,kind,pages}))}]};
       return await executeCommand(db,principal,command,{writeGuard:guard,beforeCommit:checkAccess});
     }
     const snapshot=await loadState(db,principal.tenantId),model=Object.create(KitchenModel.prototype);model.state=snapshot.state;

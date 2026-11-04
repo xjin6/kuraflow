@@ -10,11 +10,11 @@ const MAX_STORES = 200;
 const MAX_DOCUMENTS = 1000;
 const MAX_HISTORY = 200;
 const COMMANDS = new Set([
-  'updateManualTask','reorderManualTasks','setProductCost','enableUnlimitedStock','createQuotePlan','renameQuotePlan','setQuotePlanPrice','setQuotePlanProductAvailability','setStoreQuotePlan','setQuotePlanMembers',
+  'updateManualTask','reorderManualTasks','setProductCost','enableUnlimitedStock','createQuotePlan','deleteQuotePlan','restoreQuotePlan','renameQuotePlan','setQuotePlanPrice','setQuotePlanProductAvailability','setStoreQuotePlan','setQuotePlanMembers',
   'applyAttachmentRows', 'createDispatchOrder',
   'setWarehouseStock', 'setStoreAllocation', 'setStoreUnitAllocation',
   'setPrice', 'setUnitQuote', 'setSaleUnits', 'setSaleUnitEquations', 'setWarehouseUnitStock', 'addProduct', 'deleteProduct', 'restoreProduct', 'addStore', 'updateStore', 'deleteStore',
-  'submitOrder', 'setStage', 'packLine', 'confirmPackLine', 'setPackLineDone', 'setPackingNote', 'resolvePackingIssue', 'remindOrder', 'recordIssue', 'resolveOrderIssue', 'confirmDelivery', 'setStock', 'importProducts',
+  'submitOrder', 'setStage', 'packLine', 'confirmPackLine', 'setPackLineDone', 'setPackingShortage', 'setPackingNote', 'resolvePackingIssue', 'remindOrder', 'recordIssue', 'resolveOrderIssue', 'confirmDelivery', 'setStock', 'importProducts',
   'purgeManualTask', 'addManualTask', 'setManualTaskDone', 'setManualTaskDueDate', 'deleteManualTask', 'restoreManualTask',
 ]);
 const STORE_COMMANDS = new Set(['submitOrder', 'remindOrder', 'recordIssue', 'confirmDelivery']);
@@ -140,7 +140,7 @@ function safeQuote(quote = {}) {
 
 function safeOrder(order) {
   const result = select(order, ['id', 'storeId', 'storeName', 'date', 'deliveryDate', 'submittedAt', 'stage', 'isDemo', 'origin', 'note', 'departedAt', 'deliveredAt', 'receivedBy', 'issue', 'issueReportedAt', 'issueResolvedAt', 'shipping', 'shippingTax']);
-  result.items = (order.items || []).map(item => select(item, ['productId', 'productName', 'spec', 'qty', 'price', 'packedQty', 'packingConfirmed', 'unit', 'baseQty', 'perBase', 'taxBasis', 'taxRate', 'quoteKind']));
+  result.items = (order.items || []).map(item => select(item, ['productId', 'productName', 'spec', 'qty', 'price', 'packedQty', 'packingConfirmed', 'shortageExcluded', 'unit', 'baseQty', 'perBase', 'taxBasis', 'taxRate', 'quoteKind']));
   return result;
 }
 
@@ -269,6 +269,7 @@ function validateCommand(principal, command) {
   if(command.type==='setProductCost'){if(command.args.length!==3)reject('成本价参数不正确。');identifier(command.args[0],'商品');versionAt(2);}
   if(command.type==='enableUnlimitedStock'){if(command.args.length!==1)reject('库存参数不正确。');identifier(command.args[0],'商品');}
   if(command.type==='createQuotePlan'){if(command.args.length!==1)reject('方案参数不正确。');textField(command.args[0],'方案名称',40,true);}
+  if(['deleteQuotePlan','restoreQuotePlan'].includes(command.type)){if(command.args.length!==2)reject('方案参数不正确。');identifier(command.args[0],'方案');versionAt(1);}
   if(command.type==='renameQuotePlan'){if(command.args.length!==3)reject('方案参数不正确。');identifier(command.args[0],'方案');textField(command.args[1],'方案名称',40,true);versionAt(2);}
   if(command.type==='setQuotePlanPrice'){if(command.args.length!==5)reject('方案报价参数不正确。');identifier(command.args[0],'方案');identifier(command.args[1],'商品');textField(command.args[2],'单位',20,true);plainObject(command.args[3],'报价');if(Object.keys(command.args[3]).some(k=>!['price','taxBasis','taxRate'].includes(k)))reject('报价字段不正确。');versionAt(4);}
   if(command.type==='setQuotePlanProductAvailability'){if(command.args.length!==4||typeof command.args[2]!=='boolean')reject('方案商品状态不正确。');identifier(command.args[0],'方案');identifier(command.args[1],'商品');versionAt(3);}
@@ -321,6 +322,10 @@ function validateCommand(principal, command) {
       if (command.args.length === 4 && !['shortage', 'other'].includes(command.args[3])) reject('请选择有效的配货备注类型。');
     }
   }
+  if(command.type==='setPackingShortage'){
+    if(command.args.length!==4||typeof command.args[2]!=='boolean'||!Number.isSafeInteger(command.args[3])||command.args[3]<0)reject('缺货操作参数不正确。');
+    identifier(command.args[0],'订单');identifier(command.args[1],'商品');
+  }
   if (command.type === 'recordIssue') {
     if (command.args.length !== 2) reject('异常操作参数不正确。');
     identifier(command.args[0], '订单');
@@ -335,7 +340,8 @@ function validateCommand(principal, command) {
     if(dispatch?command.args.length!==6:command.args.length>5)reject('订单操作参数不正确。');
     if(dispatch){
       const source=command.args[5];plainObject(source,'原始内容');
-      if(Object.keys(source).some(k=>!['text','sources','attachments','documentTemplate','priceOverrides'].includes(k)))reject('原始内容格式不正确。');
+      if(Object.keys(source).some(k=>!['text','sources','attachments','documentTemplate','priceOverrides','nameOverrides'].includes(k)))reject('原始内容格式不正确。');
+      if(source.nameOverrides!==undefined){plainObject(source.nameOverrides,'本次品名');if(Object.keys(source.nameOverrides).length>100)reject('货品数量过多。');}
       if(source.priceOverrides!==undefined){plainObject(source.priceOverrides,'本次单价');if(Object.keys(source.priceOverrides).length>100)reject('报价数量过多。');}
       if(source.documentTemplate!==undefined&&!isDocumentTemplate(source.documentTemplate))reject('请选择有效的纳品书模板。');
       textField(source.text,'原始文字',6000);
@@ -458,7 +464,7 @@ function applyCommand(model, principal, command) {
         address:[divisions.prefecture,divisions.municipality,divisions.ward,(value.addressDetail || '').trim()].filter(Boolean).join('') });
     }
   }
-  if (['setStage', 'packLine', 'confirmPackLine', 'setPackLineDone', 'setPackingNote', 'resolvePackingIssue', 'remindOrder', 'recordIssue', 'resolveOrderIssue', 'confirmDelivery'].includes(command.type)) assertOrderAccess(model, principal, args[0]);
+  if (['setStage', 'packLine', 'confirmPackLine', 'setPackLineDone', 'setPackingShortage', 'setPackingNote', 'resolvePackingIssue', 'remindOrder', 'recordIssue', 'resolveOrderIssue', 'confirmDelivery'].includes(command.type)) assertOrderAccess(model, principal, args[0]);
   if (['submitOrder','createDispatchOrder'].includes(command.type)) {
     assertExpectedQuotes(model, args, command.expectedQuotes);
     if (model.state.orders.filter(order => order.stage !== 'delivered').length >= MAX_ACTIVE_ORDERS) reject('未完成订单已达上限，请联系管理员处理。', 409, 'ACTIVE_ORDER_LIMIT');
@@ -494,6 +500,7 @@ function applyCommand(model, principal, command) {
     order.receivedBy = args[1].trim();
     return order;
   }
+  if(command.type==='setPackingShortage'){const order=model.setPackingShortage(...args);order.items.find(line=>line.productId===args[1]).shortageUpdatedBy=principal.userId;return order;}
   return model[command.type](...args);
 }
 
