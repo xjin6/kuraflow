@@ -13,6 +13,30 @@ function setup(t,html){
  const w=dom.window,d=w.document;w.eval(bundle);w.Controls.initSelectControls();return {w,d};
 }
 const selectHTML='<label>报价方案<select data-scope="pricing"><option value="a">通用报价</option><option value="b">饮品报价</option></select></label>';
+test('calendar adds async order badges without replacing the focused day or changing the selected date',async t=>{
+ const {w,d}=setup(t,'<label>配送日期<input id="admin-date" type="date" value="2026-11-05"></label>');let resolve,calls=0;
+ w.Controls.setCalendarDayCountsProvider(input=>input.id==='admin-date'?{key:'admin',load:()=>{calls++;return new Promise(done=>{resolve=done;});}}:null);
+ d.querySelector('.ui-date-trigger').click();await tick();const selected=d.querySelector('[data-date="2026-11-05"]');assert.equal(d.activeElement,selected);
+ resolve({counts:[{date:'2026-11-05',count:3},{date:'2026-11-08',count:140}]});await tick();
+ assert.equal(d.querySelector('[data-date="2026-11-05"]'),selected);assert.equal(d.activeElement,selected);assert.match(selected.getAttribute('aria-label'),/3 笔订单/);assert.equal(selected.querySelector('.ui-calendar-order-count').textContent,'3');assert.equal(d.querySelector('[data-date="2026-11-08"] .ui-calendar-order-count').textContent,'99+');assert.equal(d.querySelector('input').value,'2026-11-05');
+ selected.dispatchEvent(new w.KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));await tick();assert.equal(calls,1,'moving within a visible month should reuse its data');
+ d.querySelector('[data-date="2026-11-08"]').click();assert.equal(d.querySelector('input').value,'2026-11-08');
+});
+test('calendar ignores late month responses and reports failed counts without blocking date entry',async t=>{
+ const {w,d}=setup(t,'<input type="date" value="2026-11-05">');const requests=[];
+ w.Controls.setCalendarDayCountsProvider(()=>({key:'store-a',load:args=>new Promise((resolve,reject)=>requests.push({...args,resolve,reject}))}));
+ d.querySelector('.ui-date-trigger').click();await tick();d.querySelector('[data-calendar-action="next"]').click();await tick();assert.equal(requests.length,2);assert.equal(requests[0].signal.aborted,true);
+ requests[0].resolve({counts:[{date:'2026-12-05',count:99}]});requests[1].resolve({counts:[{date:'2026-12-05',count:2}]});await tick();assert.equal(d.querySelector('[data-date="2026-12-05"] .ui-calendar-order-count').textContent,'2');
+ d.querySelector('[data-calendar-action="next"]').click();await tick();requests[2].reject(Error('offline'));await tick();assert.equal(d.querySelector('.ui-calendar-count-status').textContent,'订单数暂不可用');assert.equal(d.querySelector('[data-date="2027-01-05"]').disabled,false);
+});
+test('calendar supports repeated selections and closes on outside press without reopening',async t=>{
+ const {w,d}=setup(t,'<main><input id="date" type="date" value="2026-11-02"></main><button id="outside">Outside</button>');
+ d.addEventListener('change',event=>{if(event.target.id==='date')d.querySelector('main').innerHTML=`<input id="date" type="date" value="${event.target.value}">`;});
+ d.querySelector('.ui-date-trigger').click();const menu=d.querySelector('.ui-calendar');
+ for(const date of ['2026-11-03','2026-11-04']){d.querySelector(`[data-date="${date}"]`).click();await tick();assert.equal(d.querySelector('.ui-calendar'),menu);assert.equal(d.querySelector('input').value,date);assert.equal(d.querySelector(`[data-date="${date}"]`).getAttribute('aria-selected'),'true');}
+ d.querySelector('#outside').dispatchEvent(new w.Event('pointerdown',{bubbles:true}));await tick();assert.equal(d.querySelector('.ui-calendar'),null);
+ d.querySelector('.ui-date-trigger').click();d.querySelector('.ui-calendar').dispatchEvent(new w.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));await tick();assert.equal(d.querySelector('.ui-calendar'),null);
+});
 test('select names contain only the visible field label, not the complete option list',async t=>{
  const {d}=setup(t,selectHTML);const select=d.querySelector('select'),trigger=d.querySelector('.ui-select-trigger');
  assert.equal(trigger.getAttribute('aria-label'),'报价方案');select.value='b';select.dispatchEvent(new d.defaultView.Event('change',{bubbles:true}));await tick();assert.equal(trigger.getAttribute('aria-label'),'报价方案');
@@ -38,10 +62,10 @@ test('select rerenders preserve keyboard focus for stable data-field identities'
  d.addEventListener('change',event=>{if(event.target.matches('select'))d.querySelector('main').innerHTML='<label>商品<select data-dispatch-field="productId" data-index="1"><option value="a">商品甲</option><option value="b" selected>商品乙</option></select></label>';});
  const trigger=d.querySelector('.ui-select-trigger');trigger.focus();trigger.click();trigger.dispatchEvent(new w.KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}));trigger.dispatchEvent(new w.KeyboardEvent('keydown',{key:'Enter',bubbles:true}));await tick();assert.equal(d.activeElement,d.querySelector('.ui-select-trigger'));assert.equal(d.querySelector('select').value,'b');
 });
-test('date rerenders preserve keyboard focus for data-field identities without input IDs',async t=>{
+test('date rerenders keep the calendar open and focused for data-field identities without input IDs',async t=>{
  const {d}=setup(t,'<main><label>配送日期<input type="date" data-dispatch-field="deliveryDate" value="2026-11-02"></label></main>');
  d.addEventListener('change',event=>{if(event.target.matches('input[type="date"]'))d.querySelector('main').innerHTML='<label>配送日期<input type="date" data-dispatch-field="deliveryDate" value="2026-11-03"></label>';});
- d.querySelector('.ui-date-trigger').click();d.querySelector('[data-date="2026-11-03"]').click();await tick();assert.equal(d.activeElement,d.querySelector('.ui-date-trigger'));assert.equal(d.querySelector('input').value,'2026-11-03');
+ d.querySelector('.ui-date-trigger').click();d.querySelector('[data-date="2026-11-03"]').click();await tick();assert.equal(d.activeElement,d.querySelector('.ui-calendar [data-date="2026-11-03"]'));assert.ok(d.querySelector('.ui-calendar'));assert.equal(d.querySelector('input').value,'2026-11-03');
 });
 test('a scrolled select remains within the visible viewport when a mobile keyboard covers its trigger',t=>{
  const {w,d}=setup(t,selectHTML);Object.defineProperty(w,'visualViewport',{value:{width:420,height:250,offsetTop:0,offsetLeft:0}});

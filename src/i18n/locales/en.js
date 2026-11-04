@@ -1,4 +1,8 @@
 export default {
+  "订单数暂不可用": "Counts unavailable",
+  "订单日历日期范围不正确。": "Invalid date range for the order calendar.",
+  "订单日历参数不正确。": "Invalid order calendar parameters.",
+  "无权查看订单日历。": "You do not have access to the order calendar.",
   "可报价商品": "Products for pricing",
   "不可用商品": "Unavailable products",
   "将{0}移至不可用商品": "Move {0} to unavailable products",

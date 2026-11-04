@@ -1,5 +1,6 @@
 .notifications-modal { width:min(620px,calc(100vw - 32px)); }
 .notifications-modal .modal-body { padding:4px 22px 12px; }
+.notifications-modal .modal-footer [data-action="close"] { white-space:nowrap;flex-shrink:0; }
 .notifications-toolbar { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:8px; }
 .notifications-toolbar .tabs { margin:0; }
 .notifications-toolbar .tab { min-height:42px; padding:8px 10px; font-size:12px; }

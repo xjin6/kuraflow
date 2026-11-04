@@ -8,6 +8,8 @@ export const browserSources={
   "dispatch-price.js": "src/shared/dispatch-price.js",
   "daily-orders.js": "src/shared/daily-orders.js",
   "daily-orders-ui.js": "src/features/orders/daily-orders-ui.js",
+  "order-calendar.js": "src/features/orders/order-calendar.js",
+  "order-calendar-data.js": "src/shared/order-calendar.js",
   "topbar-tools.js": "src/ui/topbar-tools.js",
   "portal-feature-fields.js": "src/features/accounts/portal-feature-fields.js",
   "app.js": "src/app/app.js",

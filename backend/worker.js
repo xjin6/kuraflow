@@ -5,6 +5,7 @@ import { getState, getOrderHistory, executeCommand, getPrivateMaterials } from '
 import { getDocumentProfile, saveDocumentProfile } from './document-profile.js';
 import { listNotifications, markNotificationsRead } from './notifications.js';
 import {avatarRoutes,handleAvatars} from './avatars.js';
+import {getOrderCalendar} from './order-calendar.js';
 
 const securityHeaders = {
   'X-Content-Type-Options': 'nosniff',
@@ -91,7 +92,7 @@ export default {
       if (path.startsWith('/api/auth/')) return json({error:'请使用新的登录入口。'},410);
       // Read markers and their identity check share a session beginning at the
       // primary, so suspended accounts and recent events are not read stale.
-      const notificationRoute = path === '/api/notifications' || path === '/api/notifications/read' || path === '/api/ui-features';
+      const notificationRoute = path === '/api/notifications' || path === '/api/notifications/read' || path === '/api/ui-features' || path === '/api/order-calendar';
       const requestEnv = notificationRoute && env.DB.withSession ? { ...env, DB: env.DB.withSession('first-primary') } : env;
       const principal = await getIdentity(request,requestEnv);
       if (!principal) return json({error:'请先登录。'},401);
@@ -103,6 +104,7 @@ export default {
       }
       if (principal.role==='platform') return json({error:'平台账号请使用客户管理入口。'},403);
       if (request.method === 'GET' && path === '/api/state') return json({...await getState(env.DB,principal),principal});
+      if (request.method === 'GET' && path === '/api/order-calendar') return json(await getOrderCalendar(requestEnv.DB,principal,new URL(request.url).searchParams));
       if (request.method === 'GET' && path === '/api/document-profile') return json(await getDocumentProfile(env.DB,principal));
       if (request.method === 'GET' && path === '/api/order-history') {
         const params=new URL(request.url).searchParams;

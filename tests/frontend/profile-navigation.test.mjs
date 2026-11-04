@@ -95,6 +95,24 @@ test('management uses a list icon and the personal footer opens its own employee
   const reads=calls.filter(call=>call.path.startsWith('/api/team/list?'));
   assert.ok(reads.length);assert.ok(reads.every(call=>!new URL(call.path,window.location.origin).searchParams.has('store')));
 });
+test('management order date calendar loads complete server counts without changing the selected filter',async t=>{
+ const {document,calls,window}=await fixture(t,{url:'https://profile.example.test/?page=orders&date=2026-11-05',requestOverride:route=>route.startsWith('/api/order-calendar?')?response({counts:[{date:'2026-11-05',count:7}]}):undefined});
+ document.querySelector('.ui-date-trigger').click();await until(()=>document.querySelector('[data-date="2026-11-05"] .ui-calendar-order-count')?.textContent==='7');
+ assert.equal(document.querySelector('#admin-date').value,'2026-11-05');assert.equal(new URLSearchParams(window.location.search).get('date'),'2026-11-05');
+ const request=calls.find(call=>call.path.startsWith('/api/order-calendar?'));assert.ok(request);assert.equal(new URL(request.path,window.location.origin).searchParams.has('store'),false);
+ const calendar=document.querySelector('.ui-calendar');document.querySelector('[data-date="2026-11-06"]').click();
+ await until(()=>document.querySelector('#admin-date')?.value==='2026-11-06');await nextTurn();
+ assert.equal(document.querySelector('.ui-calendar'),calendar);assert.equal(document.querySelector('#admin-date').value,'2026-11-06');
+ assert.equal(document.querySelector('[data-date="2026-11-06"]').getAttribute('aria-selected'),'true');
+});
+test('store delivery calendar reads only its store and stays open after selection',async t=>{
+ const state=makeState();state.products=[{id:'p1',name:'测试货品',unit:'袋',category:'冷冻品',stockUnlimited:true}];state.prices={'store-a':{p1:100}};state.cart={p1:1};state.cartDeliveryDate='2030-01-02';
+ const {document,calls}=await fixture(t,{url:'https://profile.example.test/?view=client',person:principal({role:'store',storeId:'store-a'}),initialState:state,requestOverride:route=>route.startsWith('/api/order-calendar?')?response({counts:[{date:'2030-01-03',count:2}]}):undefined});
+ document.querySelector('#delivery-date').parentElement.querySelector('.ui-date-trigger').click();await until(()=>document.querySelector('[data-date="2030-01-03"] .ui-calendar-order-count')?.textContent==='2');
+ const request=calls.find(call=>call.path.startsWith('/api/order-calendar?'));assert.equal(new URL(request.path,'https://profile.example.test').searchParams.get('store'),'store-a');
+ const menu=document.querySelector('.ui-calendar');document.querySelector('[data-date="2030-01-03"]').click();await nextTurn();
+ assert.equal(document.querySelector('.ui-calendar'),menu);assert.equal(document.querySelector('#delivery-date').value,'2030-01-03');
+});
 
 test('management store cards omit employee management while the personal footer remains available',async t=>{
   const {document}=await fixture(t,{url:'https://profile.example.test/?page=stores&tab=stores'});

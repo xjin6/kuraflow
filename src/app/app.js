@@ -11,7 +11,8 @@ import {isPackingShortage} from '../shared/notification-domain.js';
 import { KitchenModel, DEMO_DATE, money, STORAGE_KEY, isWeightUnit, categories as businessCategories, SALE_UNIT_OPTIONS } from '../shared/data.js';
 import { createBusinessUI } from '../features/catalogue/business-ui.js';
 import { createStoreUI } from '../features/stores/store-ui.js';
-import { initSelectControls } from '../ui/ui-controls.js';
+import { initSelectControls, setCalendarDayCountsProvider } from '../ui/ui-controls.js';
+import {createOrderCalendarProvider} from '../features/orders/order-calendar.js';
 import { createSearchInput } from '../ui/search-input.js';
 import { createUIMotion } from '../ui/ui-motion.js';
 import { createSettlementUI } from '../features/settlement/settlement-ui.js';
@@ -966,6 +967,7 @@ const businessUI = createBusinessUI({pricingSelector:store=>pricingUI.selector(s
 const settlementUI = createSettlementUI({ model, ui, escape, money, icon, button, modal, activeStore, storeAvatar, company, statCard, emptyState, render, nav, toast, download, getDocumentProfile:isCloud?()=>cloudRequest('/api/document-profile'):null });
 const dailyOrdersUI=createDailyOrdersUI({model,ui,escape,money,button,icon,storeAvatar,activeStore,render,emptyState,exportRecord:settlementUI.exportRecord});
 const dispatchUI=createDispatchUI({model,ui,principal,isCloud,today:DEMO_DATE,escape,money,button,icon,titleHeading,request:cloudRequest,render,modal,closeOverlay,exportRecords:settlementUI.exportRecords,printRecords:settlementUI.printRecords});
+setCalendarDayCountsProvider(createOrderCalendarProvider({model,ui,principal,isCloud,request:cloudRequest}));
 for(const type of ['paste','dragenter','dragover','dragleave','drop'])document.addEventListener(type,event=>{
   if(dispatchAllowed())dispatchUI.handleTransfer(event);
 });

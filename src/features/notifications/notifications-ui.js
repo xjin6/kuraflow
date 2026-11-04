@@ -73,7 +73,7 @@ export function createNotificationsUI({list,markRead,modal,button,icon,escape:es
     modal(t("通知中心"),`<section id="notification-center" ${ta("aria-label", "通知中心")}></section>`,button(t("关闭"),'close','secondary'));
     const modalRoot=document.querySelector('#notification-center')?.closest('.modal');
     if(modalRoot?.querySelector('h2'))setI18nText(modalRoot.querySelector('h2'),()=>t('通知中心'));
-    const closeButton=modalRoot?.querySelector('footer button,[data-action=close]');if(closeButton)setI18nText(closeButton,()=>t('关闭'));
+    const closeButton=modalRoot?.querySelector('.modal-footer [data-action="close"],footer [data-action="close"]');if(closeButton)setI18nText(closeButton,()=>t('关闭'));
     render();return refresh({force:true});
   }
   document.addEventListener('kuraflow:language-change',()=>render(),{signal:listeners.signal});

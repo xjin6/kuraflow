@@ -23,7 +23,7 @@ function fixture(t,options={}) {
   const ui=window.NotificationsUI.createNotificationsUI({
     list:async params=>{listCalls.push(clone(params));return options.list?options.list(params):response([]);},
     markRead:async body=>{readCalls.push(clone(body));return options.markRead?options.markRead(body):{unreadCount:0};},
-    modal:(title,html,footer)=>{modals.push({title,html,footer});window.document.querySelector('.modal')?.remove();window.document.body.insertAdjacentHTML('beforeend',`<section class="modal"><h2>${escape(title)}</h2>${html}<footer>${footer}</footer></section>`);},
+    modal:(title,html,footer)=>{modals.push({title,html,footer});window.document.querySelector('.modal')?.remove();window.document.body.insertAdjacentHTML('beforeend',`<section class="modal"><div class="modal-header"><h2>${escape(title)}</h2><button class="icon-button" data-action="close" aria-label="关闭弹窗"><svg data-header-close></svg></button></div>${html}<footer class="modal-footer">${footer}</footer></section>`);},
     button:(label,action,variant='',attributes='',glyph='')=>`<button type="button" class="${escape(variant)}" data-action="${escape(action)}" ${attributes}>${glyph?`<svg aria-hidden="true" data-icon="${escape(glyph)}"></svg>`:''}${escape(label)}</button>`,
     icon:name=>`<svg data-icon="${escape(name)}" aria-hidden="true"></svg>`,
     escape,
@@ -43,6 +43,9 @@ test('opening notifications shows current state without marking anything read or
   const saved=clone(order);
   const {document,ui,readCalls,navigations,listCalls}=fixture(t,{list:async()=>response([event(1,{kind:'packing-shortage',body:order.issue,currentStatus:{label:'缺货待处理',resolved:false}})])});
   await ui.open();
+  assert.ok(document.querySelector('.modal-header [data-action=close] svg'));
+  assert.equal(document.querySelector('.modal-header [data-action=close]').textContent,'');
+  assert.equal(document.querySelector('.modal-footer [data-action=close]').textContent,'关闭');
   assert.equal(document.querySelector('h2').textContent,'通知中心');
   assert.equal(document.querySelector('.modal').classList.contains('notifications-modal'),true);
   assert.match(document.querySelector('.notification-event-state').textContent,/缺货待处理/);

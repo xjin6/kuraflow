@@ -1,5 +1,6 @@
 import {t, tx, ta, setI18nText, getLocale} from "../i18n/index.js";
-let selectInitialized=false,dateInitialized=false;
+let selectInitialized=false,dateInitialized=false,calendarDayCountsProvider=null;
+export function setCalendarDayCountsProvider(provider){calendarDayCountsProvider=provider;}
 const effectivelyDisabled = input => input.matches(':disabled');
 const nativeLabel = input => [...input.labels].map(label => {
   const copy=label.cloneNode(true);
@@ -312,6 +313,7 @@ export function initDateControls() {
     if (!opened) return;
     const control = opened;
     opened = null;
+    control.dayCountController?.abort();control.dayCountKey=null;control.calendarIdentity=null;
     control.menu.remove();
     control.menu = null;
     control.trigger.setAttribute('aria-expanded', 'false');
@@ -332,7 +334,7 @@ export function initDateControls() {
     if (input.hasAttribute('aria-invalid')) trigger.setAttribute('aria-invalid', input.getAttribute('aria-invalid'));
     else trigger.removeAttribute('aria-invalid');
     wrapper.classList.toggle('is-placeholder', !input.value);
-    if (opened === control && (trigger.disabled || !input.isConnected)) close();
+    if (opened === control && trigger.disabled) close();
   }
 
   function position(control) {
@@ -363,14 +365,45 @@ export function initDateControls() {
     renderCalendar(control, focusDay);
   }
 
+  function paintDayCounts(control){
+    if(!control.menu)return;
+    const status=control.menu.querySelector('.ui-calendar-count-status');
+    if(status)status.textContent=t(control.dayCountError?'订单数暂不可用':control.dayCountLoading?'正在读取…':'订单数');
+    control.menu.setAttribute('aria-busy',String(Boolean(control.dayCountLoading)));
+    for(const button of control.menu.querySelectorAll('[data-date]')){
+      const count=control.dayCounts?.get(button.dataset.date)||0,badge=button.querySelector('.ui-calendar-order-count');
+      if(badge){badge.hidden=!count;badge.querySelector('.ui-calendar-count-value').textContent=count?(count>99?'99+':String(count)):'';}
+      button.classList.toggle('has-orders',count>0);
+      const label=button.dataset.dateLabel;
+      button.setAttribute('aria-label',label+(count?' · '+t('{0} 笔订单',[count]):''));
+      if(count)button.title=t('{0} 笔订单',[count]);else button.removeAttribute('title');
+    }
+  }
+  function readDayCounts(control,source,from,to){
+    const key=JSON.stringify([source.key,from,to]);
+    if(control.dayCountKey===key){paintDayCounts(control);return;}
+    control.dayCountController?.abort();const controller=new AbortController(),menu=control.menu;
+    control.dayCountController=controller;control.dayCountKey=key;control.dayCounts=null;control.dayCountLoading=true;control.dayCountError=false;paintDayCounts(control);
+    Promise.resolve().then(()=>source.load({from,to,signal:controller.signal})).then(result=>{
+      if(controller.signal.aborted||opened!==control||control.menu!==menu||control.dayCountKey!==key)return;
+      const counts=new Map();for(const row of result?.counts||[])if(parse(row.date)&&Number.isSafeInteger(row.count)&&row.count>0&&row.date>=from&&row.date<=to)counts.set(row.date,row.count);
+      control.dayCounts=counts;
+    }).catch(()=>{if(!controller.signal.aborted&&opened===control&&control.dayCountKey===key)control.dayCountError=true;}).finally(()=>{
+      if(controller.signal.aborted||opened!==control||control.menu!==menu||control.dayCountKey!==key)return;
+      control.dayCountLoading=false;paintDayCounts(control);
+    });
+  }
+
   function renderCalendar(control, focusDay = false) {
     const { input, menu, month } = control;
+    const countSource=calendarDayCountsProvider?.(input);menu.classList.toggle('has-order-counts',Boolean(countSource));
     const year = month.getFullYear(), monthIndex = month.getMonth(), todayValue = today();
     const monthLabel = new Intl.DateTimeFormat(getLocale(),{year:'numeric',month:'long'}).format(month);
     const prevEnd = iso(new Date(year, monthIndex, 0, 12));
     const nextStart = iso(new Date(year, monthIndex + 1, 1, 12));
     const previouslyFocused = menu.contains(document.activeElement) ? document.activeElement.dataset.calendarAction : null;
-    menu.innerHTML = `<div class="ui-calendar-header"><button type="button" class="ui-calendar-nav" data-calendar-action="previous" ${ta("aria-label", "上个月")} ${input.min && prevEnd < input.min ? 'disabled' : ''}>${arrowIcon(-1)}</button><strong id="${control.uid}-title" aria-live="polite">${monthLabel}</strong><button type="button" class="ui-calendar-nav" data-calendar-action="next" ${ta("aria-label", "下个月")} ${input.max && nextStart > input.max ? 'disabled' : ''}>${arrowIcon(1)}</button></div><div class="ui-calendar-grid" role="grid" aria-labelledby="${control.uid}-title"><div class="ui-calendar-week" role="row">${[0,1,2,3,4,5,6].map(index=>{const day=new Date(2026,9,19+index,12);return `<span role="columnheader" aria-label="${new Intl.DateTimeFormat(getLocale(),{weekday:'long'}).format(day)}">${new Intl.DateTimeFormat(getLocale(),{weekday:'short'}).format(day)}</span>`;}).join('')}</div></div><div class="ui-calendar-footer">${(input.required ? '' : `<button type="button" data-calendar-action="clear" ${!input.value ? 'disabled' : ''}>${tx("清空")}</button>`)}<button type="button" data-calendar-action="today" ${allowed(control, todayValue) ? '' : 'disabled'}>${tx("今天")}</button></div>`;
+    const focusedDate=menu.contains(document.activeElement)?document.activeElement.dataset.date:null;
+    menu.innerHTML = `<div class="ui-calendar-header"><button type="button" class="ui-calendar-nav" data-calendar-action="previous" ${ta("aria-label", "上个月")} ${input.min && prevEnd < input.min ? 'disabled' : ''}>${arrowIcon(-1)}</button><strong id="${control.uid}-title" aria-live="polite">${monthLabel}</strong><button type="button" class="ui-calendar-nav" data-calendar-action="next" ${ta("aria-label", "下个月")} ${input.max && nextStart > input.max ? 'disabled' : ''}>${arrowIcon(1)}</button></div><div class="ui-calendar-grid" role="grid" aria-labelledby="${control.uid}-title"><div class="ui-calendar-week" role="row">${[0,1,2,3,4,5,6].map(index=>{const day=new Date(2026,9,19+index,12);return `<span role="columnheader" aria-label="${new Intl.DateTimeFormat(getLocale(),{weekday:'long'}).format(day)}">${new Intl.DateTimeFormat(getLocale(),{weekday:'short'}).format(day)}</span>`;}).join('')}</div></div><div class="ui-calendar-footer">${countSource?`<span class="ui-calendar-count-status" role="status"></span>`:''}${(input.required ? '' : `<button type="button" data-calendar-action="clear" ${!input.value ? 'disabled' : ''}>${tx("清空")}</button>`)}<button type="button" data-calendar-action="today" ${allowed(control, todayValue) ? '' : 'disabled'}>${tx("今天")}</button></div>`;
     const grid = menu.querySelector('.ui-calendar-grid');
     const first = new Date(year, monthIndex, 1, 12), offset = (first.getDay() + 6) % 7;
     for (let week = 0; week < 6; week += 1) {
@@ -379,8 +412,10 @@ export function initDateControls() {
         const date = new Date(year, monthIndex, 1 - offset + week * 7 + day, 12), value = iso(date);
         const button = document.createElement('button');
         button.type = 'button'; button.className = 'ui-calendar-day'; button.textContent = date.getDate();
+        if(countSource){const badge=document.createElement('span');badge.className='ui-calendar-order-count';badge.setAttribute('aria-hidden','true');badge.hidden=true;badge.innerHTML=svg('<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6M9 12h6M9 16h4"/>')+'<span class="ui-calendar-count-value"></span>';button.append(badge);}
         button.dataset.date = value; button.setAttribute('role', 'gridcell');
-        button.setAttribute('aria-label',new Intl.DateTimeFormat(getLocale(),{year:'numeric',month:'long',day:'numeric',weekday:'long'}).format(date));
+        button.dataset.dateLabel=new Intl.DateTimeFormat(getLocale(),{year:'numeric',month:'long',day:'numeric',weekday:'long'}).format(date);
+        button.setAttribute('aria-label',button.dataset.dateLabel);
         button.setAttribute('aria-selected', String(value === input.value));
         button.disabled = !allowed(control, value); button.tabIndex = value === control.active ? 0 : -1;
         if (value === todayValue) button.setAttribute('aria-current', 'date');
@@ -395,8 +430,11 @@ export function initDateControls() {
     menu.querySelector('[data-calendar-action="next"]').addEventListener('click', () => moveMonth(control, 1));
     menu.querySelector('[data-calendar-action="clear"]')?.addEventListener('click', () => commit(control, ''));
     menu.querySelector('[data-calendar-action="today"]').addEventListener('click', () => commit(control, today()));
+    if(countSource)readDayCounts(control,countSource,iso(new Date(year,monthIndex,1-offset,12)),iso(new Date(year,monthIndex,42-offset,12)));
+    else{control.dayCountController?.abort();control.dayCountKey=null;}
     position(control);
-    if (focusDay) menu.querySelector(`[data-date="${control.active}"]`)?.focus({ preventScroll: true });
+    if (focusedDate&&!focusDay)menu.querySelector(`[data-date="${focusedDate}"]`)?.focus({preventScroll:true});
+    else if (focusDay) menu.querySelector(`[data-date="${control.active}"]`)?.focus({ preventScroll: true });
     else if (previouslyFocused) (menu.querySelector(`[data-calendar-action="${previouslyFocused}"]:not(:disabled)`) || menu.querySelector(`[data-date="${control.active}"]`))?.focus({ preventScroll: true });
   }
 
@@ -417,6 +455,7 @@ export function initDateControls() {
   function open(control) {
     if (effectivelyDisabled(control.input) || control.input.readOnly) return;
     close(); opened = control;
+    control.calendarIdentity=controlIdentity(control.input);
     control.active = clamp(control, control.input.value || today());
     const selected = parse(control.active) || parse(today());
     control.month = new Date(selected.getFullYear(), selected.getMonth(), 1, 12);
@@ -443,16 +482,25 @@ export function initDateControls() {
     if (effectivelyDisabled(control.input) || control.input.readOnly || (value && !allowed(control, value)) || (!value && control.input.required)) return;
     const previous = control.input.value;
     control.input.value = value; control.input.removeAttribute('aria-invalid');
-    close(true); sync(control);
+    control.active=value||control.active;
+    if(value){const date=parse(value);control.month=new Date(date.getFullYear(),date.getMonth(),1,12);}
+    sync(control);renderCalendar(control,true);
     if (value !== previous) {
-      const identity=controlIdentity(control.input);
       control.input.dispatchEvent(new Event('input', { bubbles: true }));
       control.input.dispatchEvent(new Event('change', { bubbles: true }));
-      queueMicrotask(() => {
-        if (control.trigger.isConnected) return;
-        controls.get(replacementControl(identity))?.trigger.focus({ preventScroll: true });
-      });
     }
+  }
+
+  function reconnect(control){
+    const input=control.calendarIdentity?replacementControl(control.calendarIdentity):null;
+    if(!input||effectivelyDisabled(input)||input.readOnly||!control.menu?.isConnected)return false;
+    enhance(input);const next=controls.get(input);if(!next)return false;
+    control.dayCountController?.abort();
+    Object.assign(next,{menu:control.menu,month:control.month,active:control.active,calendarIdentity:control.calendarIdentity,
+      dayCountKey:control.dayCountLoading?null:control.dayCountKey,dayCounts:control.dayCounts,dayCountLoading:false,dayCountError:control.dayCountError});
+    opened=next;control.menu=null;next.menu.id=`${next.uid}-calendar`;
+    next.menu.setAttribute('aria-label',next.label);next.trigger.setAttribute('aria-expanded','true');next.wrapper.classList.add('is-open');
+    renderCalendar(next,true);return true;
   }
 
   function enhance(input) {
@@ -487,7 +535,7 @@ export function initDateControls() {
       if(record.type==='attributes'&&record.target.matches?.('fieldset'))for(const [input,control] of controls)if(record.target.contains(input))sync(control);
     }
     for (const [input, control] of controls) if (!input.isConnected) {
-      if (opened === control) close(); controls.delete(input);
+      if (opened === control&&!reconnect(control)) close(); controls.delete(input);
     }
   }).observe(body, { subtree: true, childList: true, attributes: true, attributeFilter: ['disabled', 'readonly', 'required', 'value', 'min', 'max', 'aria-label', 'aria-invalid', 'aria-describedby'] });
   document.addEventListener('change', event => { if (controls.has(event.target)) sync(controls.get(event.target)); }, true);

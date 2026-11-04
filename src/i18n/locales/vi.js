@@ -1,4 +1,8 @@
 export default {
+  "订单数暂不可用": "Chưa tải được số đơn",
+  "订单日历日期范围不正确。": "Khoảng ngày của lịch đơn hàng không hợp lệ.",
+  "订单日历参数不正确。": "Tham số lịch đơn hàng không hợp lệ.",
+  "无权查看订单日历。": "Bạn không có quyền xem lịch đơn hàng.",
   "可报价商品": "Sản phẩm áp dụng giá",
   "不可用商品": "Sản phẩm không khả dụng",
   "将{0}移至不可用商品": "Chuyển {0} sang không khả dụng",

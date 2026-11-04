@@ -522,7 +522,6 @@ body { font-family:var(--font-ui); background:var(--bg); }
 .ui-select-option[aria-selected="true"], .ui-select-option[aria-selected="true"].is-active { background:#ecf2f6; color:#456b88; }
 .ui-select-menu, .ui-calendar { border-radius:9px; border:1px solid #c9d9e5; background:#fff; box-shadow:0 2px 5px rgba(31,55,74,.05),0 18px 44px -14px rgba(31,55,74,.22),inset 0 1px 0 #fff; }
 .ui-calendar-day { border-radius:4px; font-family:var(--font-data); }
-.ui-calendar-day[aria-selected="true"], .ui-calendar-day[aria-selected="true"]:hover { background:#415f75; border-color:#415f75; }
 .ui-calendar-nav, .ui-calendar-footer button, .ui-select-option { border-radius:4px; }
 .modal, .modal.modal-wide { background:#fff; border-color:#c4d4e0; border-radius:12px; box-shadow:0 3px 10px rgba(24,44,62,.09),0 32px 80px -18px rgba(24,44,62,.30),inset 0 1px 0 #fff; }
 .modal-overlay, .drawer-overlay { background:rgba(31,47,64,.32); }

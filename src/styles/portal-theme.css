@@ -66,7 +66,6 @@
 [data-portal-theme] .ui-select-trigger:hover:not(:disabled), [data-portal-theme] .ui-date-trigger:hover:not(:disabled) { border-color:var(--ui-border-hover); background:var(--ui-hover); }
 [data-portal-theme] .ui-select-option[aria-selected="true"], [data-portal-theme] .ui-select-option[aria-selected="true"].is-active { color:var(--ui-accent); background:var(--ui-selected); }
 [data-portal-theme] .ui-select-menu, [data-portal-theme] .ui-calendar { border-color:var(--ui-border-hover); }
-[data-portal-theme] .ui-calendar-day[aria-selected="true"], [data-portal-theme] .ui-calendar-day[aria-selected="true"]:hover { color:#fff; background:var(--ui-accent); border-color:var(--ui-accent); }
 [data-portal-theme] input[type="checkbox"], [data-portal-theme] input[type="radio"] { accent-color:var(--ui-accent); }
 [data-portal-theme] .fulfillment-steps li.current > .fulfillment-step-node { background:var(--ui-accent); }
 [data-portal-theme] .fulfillment-steps li.done:not(.current) > .fulfillment-step-node { background:var(--ui-selected); color:var(--ui-accent); }
