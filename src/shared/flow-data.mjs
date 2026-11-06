@@ -6,7 +6,7 @@ import { KitchenModel } from './data.js';
 const PAGE_SIZE = 250;
 const MAX_RECORDS = 50000;
 const KINDS = ['product', 'store', 'order', 'document', 'quote', 'cost', 'company', 'task'];
-const STAGES = ['pending', 'packing', 'ready', 'delivering', 'delivered'];
+const STAGES = ['pending', 'packing', 'ready', 'delivering', 'delivered', 'cancelled'];
 const number = value => value === '' || value == null || !Number.isFinite(Number(value)) ? null : Number(value);
 const copy = value => value == null ? value : structuredClone(value);
 const select = (value, keys) => { const record=value&&typeof value==='object'?value:{}; return Object.fromEntries(keys.filter(key => Object.hasOwn(record, key)).map(key => [key, copy(record[key])])); };
@@ -100,7 +100,7 @@ function indexSnapshot(snapshot) {
   };
   add('company', 'company', snapshot.companyName || state.settings?.companyName || '公司资料', {
     name: snapshot.companyName || state.settings?.companyName || '',
-    ...select(state.settings, ['cutoffTime', 'deliveryWindow', 'currency', 'language']),
+    ...select(state.settings, ['deliveryWindow', 'currency', 'language']),cutoffTime:'04:00',cutoffTimezone:'Asia/Tokyo',cutoffBasis:'deliveryDate',storeOrderChanges:'配送前可修改或撤销，修改商品需重新核对配货。',
   });
   for (const product of products.values()) {
     const available = product.stockUnlimited?null:number(state.inventory?.[product.id]);
@@ -118,7 +118,7 @@ function indexSnapshot(snapshot) {
   for (const task of state.manualTasks || []) add('task',task.id,task.title || task.id,
     select(task,['id','title','note','dueDate','source','createdAt','updatedAt','completedAt','deletedAt']));
   for (const order of state.orders || []) add('order', order.id, `${order.storeName || stores.get(order.storeId)?.name || '门店'} · ${order.id}`, {
-    ...select(order, ['id', 'storeId', 'storeName', 'date', 'deliveryDate', 'submittedAt', 'stage', 'note', 'departedAt', 'deliveredAt', 'receivedBy', 'issue', 'issueReportedAt', 'shipping', 'shippingTax']),
+    ...select(order, ['id', 'storeId', 'storeName', 'date', 'deliveryDate', 'submittedAt', 'stage', 'note', 'departedAt', 'deliveredAt', 'receivedBy', 'issue', 'issueReportedAt', 'shipping', 'shippingTax', 'updatedAt', 'editVersion', 'cancelledAt']),
     isDemo: isDemo(order),
     items: (order.items || []).map(row => select(row, ['productId', 'productName', 'spec', 'qty', 'price', 'packedQty', 'packingConfirmed', 'shortageExcluded', 'packingNote', 'unit', 'baseQty', 'taxBasis', 'taxRate'])),
   });
@@ -300,7 +300,7 @@ export function createFlowDataTools({ db, principal, loadSnapshot } = {}) {
       return { ...metadata(snapshot), range: { from: args.from || null, to: args.to || null }, currency: snapshot.state?.settings?.currency || 'JPY',
         basis: '按配送日期筛选已送达订单，以订单保存的历史单价 × 数量计算商品金额；不推算未知价格、税款、运费或收款状态。',
         includeDemo: Boolean(args.includeDemo), allOrderHistoryCount: all.length, excludedDemoOrders: args.includeDemo ? 0 : all.filter(row => row.isDemo).length,
-        selectedOrderCount: selected.length, stages, delivered: summarize(delivered), byStore,
+        selectedOrderCount: selected.filter(order=>order.stage!=='cancelled').length, cancelledOrderCount: selected.filter(order=>order.stage==='cancelled').length, stages, delivered: summarize(delivered), byStore,
         undatedOrders: all.filter(row => !deliveryDay(row) && (args.includeDemo || !row.isDemo)).length,
         productCount: records.filter(row => row.kind === 'product' && !row.data.deletedAt).length,
         storeCount: records.filter(row => row.kind === 'store' && !row.data.deletedAt).length,

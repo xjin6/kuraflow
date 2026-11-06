@@ -7,7 +7,7 @@ export function createNotificationsUI({list,markRead,modal,button,icon,escape:es
   const stamp=value=>{const date=new Date(value);return Number.isNaN(date.valueOf())?'':new Intl.DateTimeFormat(getLocale(),{timeZone:'Asia/Tokyo',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}).format(date);};
   const eventIcon=item=>/shortage|issue|stock/.test(item.kind)?'alert':/deliver|ready/.test(item.kind)?'truck':'clipboard';
   const targetLabels={product:'查看商品',order:'查看货单',customer:'查看客户',team:'员工管理'};
-  const structuredTitleKeys=new Set(['订单已提交','订单已完成配货','订单已开始配送','订单已送达','催单已提交','已开通客户','客户配置已更新','客户已停用','已添加管理员','管理员资料已更新','管理员已停用','管理员已启用','管理员已删除','管理员已恢复','登录凭据已更新','个人资料已更新','个人头像已更新','客户头像已更新','Flow 连接已更新','Flow 已启用','Flow 已停用','多语言已启用','多语言已停用','端口功能已更新']);
+  const structuredTitleKeys=new Set(['订单已提交','订单已修改','订单已撤销','订单已完成配货','订单已开始配送','订单已送达','催单已提交','已开通客户','客户配置已更新','客户已停用','已添加管理员','管理员资料已更新','管理员已停用','管理员已启用','管理员已删除','管理员已恢复','登录凭据已更新','个人资料已更新','个人头像已更新','客户头像已更新','Flow 连接已更新','Flow 已启用','Flow 已停用','多语言已启用','多语言已停用','端口功能已更新']);
   const structuredBodyKeys=new Set(['订单 {0} · 配送日期 {1}','客户：{0}','平台员工']);
   const eventTitle=item=>structuredTitleKeys.has(item.titleKey)?tx(item.titleKey):esc(translatedError(item.title));
   const eventBody=item=>structuredBodyKeys.has(item.bodyKey)?tx(item.bodyKey,Array.isArray(item.bodyParams)?item.bodyParams.map(value=>me(String(value??''))):[]):esc(item.body||'');

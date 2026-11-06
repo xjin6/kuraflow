@@ -28,7 +28,7 @@ async function notificationPolicy(db, principal) {
 
 // Store notifications expose public order milestones only. Never reuse the
 // saved management title/body: they can contain internal packing notes.
-const storeKinds = ['order_submitted', 'order_ready', 'order_delivering', 'order_delivered', 'store_reminder'];
+const storeKinds = ['order_submitted', 'order_updated', 'order_cancelled', 'order_ready', 'order_delivering', 'order_delivered', 'store_reminder'];
 function eventScope(principal, includeDemo) {
   return {
     sql: `e.tenant_id = ? ${includeDemo ? '' : 'AND e.is_demo = 0'}${principal.role === 'store'
@@ -120,7 +120,7 @@ export async function listNotifications(database, principal, params = new URLSea
       const order = current.orders.find(item => item.id === event.targetId);
       if (!order) return null;
       const titleKey = {
-        order_submitted: '订单已提交', order_ready: '订单已完成配货', order_delivering: '订单已开始配送',
+        order_submitted: '订单已提交', order_updated: '订单已修改', order_cancelled: '订单已撤销', order_ready: '订单已完成配货', order_delivering: '订单已开始配送',
         order_delivered: '订单已送达', store_reminder: '催单已提交',
       }[event.kind];
       return {
@@ -131,7 +131,8 @@ export async function listNotifications(database, principal, params = new URLSea
         currentStatus: notificationCurrentStatus(event, { orders: [{ id: order.id, stage: order.stage }] }),
       };
     }
-    return { ...event, currentStatus: notificationCurrentStatus(event, current) };
+    const changedTitle={order_updated:'订单已修改',order_cancelled:'订单已撤销'}[event.kind],order=current.orders.find(item=>item.id===event.targetId);
+    return { ...event, ...(changedTitle&&order?{titleKey:changedTitle,bodyKey:'订单 {0} · 配送日期 {1}',bodyParams:[order.id,order.deliveryDate||order.date||'—']}:{}), currentStatus: notificationCurrentStatus(event, current) };
   }).filter(Boolean);
   const hasMore = pageResult.results.length > PAGE_SIZE;
   return {

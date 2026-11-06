@@ -13,7 +13,7 @@ export async function getOrderCalendar(db,principal,params) {
   // Aggregate the entire saved history, not just the latest operational page.
   const result=await db.prepare(`SELECT json_extract(data_json,'$.deliveryDate') AS date,count(*) AS count FROM orders
     WHERE tenant_id=? AND json_extract(data_json,'$.deliveryDate')>=? AND json_extract(data_json,'$.deliveryDate')<=?
-    AND coalesce(json_extract(data_json,'$.deletedAt'),'')='' ${storeId?'AND store_id=?':''}
+    AND coalesce(json_extract(data_json,'$.deletedAt'),'')='' AND stage<>'cancelled' ${storeId?'AND store_id=?':''}
     ${includeDemo==='1'?'':"AND coalesce(json_extract(data_json,'$.isDemo'),0)=0"}
     GROUP BY json_extract(data_json,'$.deliveryDate') ORDER BY date`).bind(principal.tenantId,from,to,...(storeId?[storeId]:[])).all();
   return {from,to,counts:result.results.map(row=>({date:row.date,count:Number(row.count)}))};

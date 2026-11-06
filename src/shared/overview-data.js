@@ -35,7 +35,7 @@ function summarize(orders) {
     average:missing?null:orders.length?roundAmount(amount/orders.length):0};
 }
 export function businessAnalytics(model,range,{includeDemo=false}={}) {
-  const actual=model.state.orders.filter(order=>includeDemo||!order.isDemo);
+  const actual=model.state.orders.filter(order=>order.stage!=='cancelled'&&(includeDemo||!order.isDemo));
   const delivered=actual.filter(order=>order.stage==='delivered');
   const inRange=(order,start,end)=>deliveryDay(order)>=start&&deliveryDay(order)<=end;
   const current=delivered.filter(order=>inRange(order,range.start,range.end));

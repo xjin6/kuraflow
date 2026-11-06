@@ -1,4 +1,5 @@
 import {createAttachmentStore} from '../../backend/flow-attachments.js';
+import {earliestStoreDeliveryDate} from '../../src/shared/store-order-policy.js';
 import assert from 'node:assert/strict';
 import {test,before,after} from 'node:test';
 import {readFile,readdir,mkdtemp,rm} from 'node:fs/promises';
@@ -11,7 +12,7 @@ import {createFlowDataContext,runFlowTool} from '../../backend/flow-tools.js';
 import {getIdentity} from '../../backend/accounts.js';
 import {hashToken} from '../../backend/auth.js';
 import {getFlowPolicy} from '../../backend/flow-control.js';
-import {seedTenant,loadState,executeCommand,tokyoToday} from '../../backend/repository.js';
+import {seedTenant,loadState,executeCommand} from '../../backend/repository.js';
 import {handleFlow} from '../../backend/flow-service.js';
 import {createFlowStore} from '../../backend/flow-store.js';
 import {createLocalFlowRuntime} from '../../scripts/flow/flow-local-runtime.mjs';
@@ -221,7 +222,7 @@ test('store/product/task deletion is soft, preserves history and permits support
   const h=await fixture(),store=await save(h,'flow_create_store',details),product=await save(h,'flow_create_product',{name:'商品',category:'冷冻品',unit:'袋'}),task=await save(h,'flow_create_task',{title:'待办',dueDate:'2026-12-01'});
   await save(h,'flow_set_quote',{storeId:store.recordId,productId:product.recordId,unit:'袋',price:100,taxBasis:'unspecified'});
   await save(h,'flow_set_stock',{productId:product.recordId,unit:'袋',quantity:10});
-  const historicalOrder=await executeCommand(db,{...h.principal,role:'store',storeId:store.recordId},{type:'submitOrder',args:[store.recordId,{[product.recordId]:1},tokyoToday()],idempotencyKey:crypto.randomUUID(),expectedQuotes:{[product.recordId]:{price:100,taxBasis:'unspecified',taxRate:null,unit:'袋',perBase:1}}});
+  const historicalOrder=await executeCommand(db,{...h.principal,role:'store',storeId:store.recordId},{type:'submitOrder',args:[store.recordId,{[product.recordId]:1},earliestStoreDeliveryDate()],idempotencyKey:crypto.randomUUID(),expectedQuotes:{[product.recordId]:{price:100,taxBasis:'unspecified',taxRate:null,unit:'袋',perBase:1}}});
   assert.ok(historicalOrder.result.id);
   const original=await h.business(),{turn,proposal}=await prepare(h,'flow_delete_store',{storeId:store.recordId});
   assert.ok(!(await h.business()).stores[0].deletedAt);

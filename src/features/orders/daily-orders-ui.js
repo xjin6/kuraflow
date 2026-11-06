@@ -3,7 +3,7 @@ import {groupDailyOrders,filterDailyOrders} from '../../shared/daily-orders.js';
 
 export function createDailyOrdersUI(ctx) {
   const {model,ui,escape:esc,money,button,icon,storeAvatar,activeStore}=ctx;
-  const labels={pending:'待配货',packing:'配货中',ready:'待配送',delivering:'配送中',delivered:'已送达'};
+  const labels={pending:'待配货',packing:'配货中',ready:'待配送',delivering:'配送中',delivered:'已送达',cancelled:'已撤销'};
   const quantity=value=>Number(value).toLocaleString(getLocale(),{maximumFractionDigits:3});
   const scope=()=>model.state.orders.filter(order=>ui.role!=='client'||order.storeId===activeStore().id);
   const groups=orders=>groupDailyOrders(model,orders.filter(order=>ui.role!=='client'||order.storeId===activeStore().id));
@@ -16,9 +16,9 @@ export function createDailyOrdersUI(ctx) {
     return `<li class="daily-product"><div class="daily-product-main"><div><strong>${esc(line.name)}</strong>${line.spec?`<span>${esc(line.spec)}</span>`:''}</div><strong class="daily-product-qty">${quantity(line.qty)} <small>${tx(line.unit)}</small></strong></div><div class="daily-product-money">${prices}<strong>${line.total===null?(line.knownAmount?tx('已知 {0}',[money(line.knownAmount)]):tx('待确认')):money(line.total)}</strong></div></li>`;
   }
   function originalOrders(group) {
-    return `<details class="daily-originals"><summary>${tx('原始订单')}<span>${group.orders.length}</span>${icon('chevron')}</summary><div>${group.records.map(record=>{
+    return `<details class="daily-originals" ${ui.role==='client'?'open':''}><summary>${tx('原始订单')}<span>${group.orders.length}</span>${icon('chevron')}</summary><div>${group.records.map(record=>{
       const order=record.order,time=order.submittedAt&&Number.isFinite(Date.parse(order.submittedAt))?new Date(order.submittedAt).toLocaleString(getLocale(),{timeZone:'Asia/Tokyo',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}):'';
-      return `<div class="daily-original-row"><div><strong>${esc(order.id)}</strong>${time?`<small>${esc(time)}</small>`:''}</div><span class="status-badge ${esc(order.stage)}">${tx(labels[order.stage]||order.stage)}</span><strong class="daily-original-amount">${money(record.amount)}</strong>${button(tx(ui.role==='admin'&&['pending','packing'].includes(order.stage)?'去配货':'查看'),ui.role==='admin'?'order-detail':'settlement-detail','ghost',`data-id="${esc(order.id)}"`)}${order.note?`<p>${esc(order.note)}</p>`:''}</div>`;
+      return `<div class="daily-original-row"><div><strong>${esc(order.id)}</strong>${time?`<small>${esc(time)}</small>`:''}</div><span class="status-badge ${esc(order.stage)}">${tx(labels[order.stage]||order.stage)}</span><strong class="daily-original-amount">${money(record.amount)}</strong>${button(tx(ui.role==='admin'&&['pending','packing'].includes(order.stage)?'去配货':'查看'),ui.role==='admin'?'order-detail':'settlement-detail','ghost',`data-id="${esc(order.id)}"`)}${order.note?`<p>${esc(order.note)}</p>`:''}${ctx.storeOrderActions?.(order)||''}</div>`;
     }).join('')}</div></details>`;
   }
   function cards(list) {

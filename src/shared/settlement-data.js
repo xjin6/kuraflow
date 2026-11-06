@@ -6,6 +6,7 @@ export const orderMonth = order => String(order.deliveryDate || order.date || or
 export const tokyoDate = () => new Intl.DateTimeFormat('en-CA', { timeZone:'Asia/Tokyo', year:'numeric', month:'2-digit', day:'2-digit' }).format(new Date());
 
 export function orderSettlement(model, order, issuer = {}) {
+  if(order.stage==='cancelled')throw new Error('已撤销订单不能导出纳品书。');
   const store = model.getStore(order.storeId) || { id:order.storeId, name:order.storeName || '门店信息未记录' };
   const lines = deliveryItems(order).map((line, index) => {
     const product = model.getProduct(line.productId) || {};
@@ -36,13 +37,14 @@ export function orderSettlement(model, order, issuer = {}) {
 
 export function settlementOrders(model, { storeId = '', month = '', includeDemo = false, query = '' } = {}) {
   const keyword = query.trim().toLowerCase();
-  return model.state.orders.filter(order => (!storeId || order.storeId === storeId)
+  return model.state.orders.filter(order => order.stage!=='cancelled' && (!storeId || order.storeId === storeId)
     && (!month || orderMonth(order) === month) && (includeDemo || !order.isDemo)
     && (!keyword || [order.id, model.getStore(order.storeId)?.name].join(' ').toLowerCase().includes(keyword)))
     .slice().sort((a,b)=>String(b.deliveryDate).localeCompare(String(a.deliveryDate)) || String(b.submittedAt || '').localeCompare(String(a.submittedAt || '')));
 }
 
 export function settlementSummary(records) {
+  records=records.filter(record=>record.order.stage!=='cancelled');
   return { count:records.length, delivered:records.filter(r=>r.order.stage === 'delivered').length,
     amount:roundAmount(records.reduce((sum,r)=>sum+r.amount,0)),
     deliveredAmount:roundAmount(records.filter(r=>r.order.stage==='delivered').reduce((sum,r)=>sum+r.amount,0)),
@@ -54,6 +56,7 @@ export function settlementSummary(records) {
 export function monthlySettlement(records) {
   const groups = new Map();
   for (const record of records) {
+    if(record.order.stage==='cancelled')continue;
     const month = orderMonth(record.order), key = record.store.id + ':' + month;
     if (!groups.has(key)) groups.set(key, { month, store:record.store, records:[] });
     groups.get(key).records.push(record);

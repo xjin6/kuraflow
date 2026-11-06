@@ -15,6 +15,7 @@ export const dailyOrderKey=order=>JSON.stringify([order.storeId,deliveryDay(orde
 
 /** A read-only view over saved orders. Never creates or replaces a business order. */
 export function dailyOrderSummary(model,orders,issuer={}) {
+  orders=orders.filter(order=>order.stage!=='cancelled');
   if(!orders.length)throw new Error('没有可合并的订单。');
   const key=dailyOrderKey(orders[0]);
   if(orders.some(order=>dailyOrderKey(order)!==key))throw new Error('只能汇总同一门店、同一配送日的订单。');
@@ -67,7 +68,7 @@ export function dailyOrderSummary(model,orders,issuer={}) {
 
 export function groupDailyOrders(model,orders,issuer={}) {
   const groups=new Map();
-  for(const order of orders){const key=dailyOrderKey(order);if(!groups.has(key))groups.set(key,[]);groups.get(key).push(order);}
+  for(const order of orders){if(order.stage==='cancelled')continue;const key=dailyOrderKey(order);if(!groups.has(key))groups.set(key,[]);groups.get(key).push(order);}
   return [...groups.values()].map(rows=>dailyOrderSummary(model,rows,issuer))
     .sort((a,b)=>b.day.localeCompare(a.day)||a.store.name.localeCompare(b.store.name,'zh-CN')||a.key.localeCompare(b.key));
 }

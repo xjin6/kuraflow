@@ -7,6 +7,7 @@ import { KitchenModel } from '../../src/shared/data.js';
 import { executeCommand, getState, loadState, seedTenant, tokyoToday } from '../../backend/repository.js';
 import { listNotifications, markNotificationsRead, notificationStatements } from '../../backend/notifications.js';
 import worker from '../../backend/worker.js';
+import {deriveNotificationEvents} from '../../src/shared/notification-domain.js';
 
 let runtime, db;
 const origin = 'https://notifications.kuraflow.test';
@@ -66,6 +67,25 @@ test('initialization does not invent notification history; committed order and r
   assert.deepEqual(page.items[0].currentStatus, { label: '待配货', resolved: false });
   const core = JSON.parse((await db.prepare('SELECT core_json FROM tenants WHERE id = ?').bind(context.admin.tenantId).first()).core_json);
   assert.equal(core.notifications, undefined); assert.equal(core.notificationReads, undefined);
+});
+
+test('order changes and cancellation produce isolated safe store events and repeat inserts are idempotent',async()=>{
+  const context=await setup('notify-store-amendment'),{result:order}=await submit(context);
+  const before=(await loadState(db,context.admin.tenantId)).state,amended=structuredClone(before),row=amended.orders.find(item=>item.id===order.id);
+  Object.assign(row,{editVersion:1,updatedAt:new Date().toISOString(),note:'PRIVATE CUSTOMER NOTE'});row.items[0].qty=2;
+  const updatedEvents=deriveNotificationEvents(before,amended,{eventKey:'store-update',actorName:'PRIVATE ACTOR'});
+  await db.batch(notificationStatements(db,context.admin.tenantId,updatedEvents));await db.batch(notificationStatements(db,context.admin.tenantId,updatedEvents));
+  const cancelled=structuredClone(amended),cancelledRow=cancelled.orders.find(item=>item.id===order.id);Object.assign(cancelledRow,{stage:'cancelled',editVersion:2,cancelledAt:new Date().toISOString()});
+  const cancelledEvents=deriveNotificationEvents(amended,cancelled,{eventKey:'store-cancel',actorName:'PRIVATE ACTOR'});
+  await db.batch(notificationStatements(db,context.admin.tenantId,cancelledEvents));await db.batch(notificationStatements(db,context.admin.tenantId,cancelledEvents));
+  await db.prepare("UPDATE orders SET stage='cancelled',data_json=? WHERE tenant_id=? AND id=?").bind(JSON.stringify(cancelledRow),context.admin.tenantId,order.id).run();
+  const page=await listNotifications(db,context.store);
+  assert.deepEqual(page.items.map(row=>row.kind),['order_cancelled','order_updated','order_submitted']);
+  assert.deepEqual(page.items.slice(0,2).map(row=>row.titleKey),['订单已撤销','订单已修改']);
+  assert.ok(page.items.every(row=>row.currentStatus.label==='已撤销'&&row.currentStatus.resolved));
+  assert.doesNotMatch(JSON.stringify(page),/PRIVATE|actorName|changeHistory/);
+  assert.equal((await listNotifications(db,{...context.store,storeId:'store-b'})).items.length,0);
+  assert.equal(await count(context.admin.tenantId),3);
 });
 
 test('notification failure rolls back order, inventory, revision and idempotency together', async () => {

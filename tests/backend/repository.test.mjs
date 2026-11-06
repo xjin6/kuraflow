@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {earliestStoreDeliveryDate} from '../../src/shared/store-order-policy.js';
 import { readFile } from 'node:fs/promises';
 import { test, before, after } from 'node:test';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
@@ -204,13 +205,13 @@ test('store snapshots isolate prices, documents, sources, private costs and orde
   await assert.rejects(getPrivateMaterials(db, store), { status: 403 });
   assert.equal((await getPrivateMaterials(db, admin)).materialCosts[0].cost, 1);
   await assert.rejects(executeCommand(db, store, command('setPrice', ['store-a', pid, 1])), { status: 403 });
-  await assert.rejects(executeCommand(db, store, command('submitOrder', ['store-b', { [pid]: 1 }, tokyoToday()])), { status: 403 });
+  await assert.rejects(executeCommand(db, store, command('submitOrder', ['store-b', { [pid]: 1 }, earliestStoreDeliveryDate()])), { status: 403 });
 });
 
 test('a multi-unit order saves authoritative prices and stock atomically, and is idempotent', async () => {
   const { admin, store, pid } = await setup('orders');
   await executeCommand(db, admin, command('setStoreUnitAllocation', ['store-a', pid, 'KG', 30]));
-  const request = command('submitOrder', ['store-a', { [pid]: 7.5 }, tokyoToday(), '请冷冻配送', { [pid]: 'KG' }], {
+  const request = command('submitOrder', ['store-a', { [pid]: 7.5 }, earliestStoreDeliveryDate(), '请冷冻配送', { [pid]: 'KG' }], {
     expectedQuotes: { [pid]: { price: 120, taxBasis: 'exclusive', taxRate: 0.08, unit: 'KG', perBase: 15 } },
   });
   const first = await executeCommand(db, store, request);
@@ -228,7 +229,7 @@ test('a multi-unit order saves authoritative prices and stock atomically, and is
   assert.equal(all.state.inventory[pid], 9.5);
   assert.equal(all.state.storeAllocations['store-a'][pid], 1.5);
   assert.equal(all.state.orders.length, 1);
-  await assert.rejects(executeCommand(db, store, { ...request, args: ['store-a', { [pid]: 1 }, tokyoToday()] }), { code: 'IDEMPOTENCY_CONFLICT' });
+  await assert.rejects(executeCommand(db, store, { ...request, args: ['store-a', { [pid]: 1 }, earliestStoreDeliveryDate()] }), { code: 'IDEMPOTENCY_CONFLICT' });
   const audit = await db.prepare('SELECT count(*) AS count FROM business_audit_log WHERE tenant_id = ?').bind(admin.tenantId).first();
   assert.equal(audit.count, 2);
 });
@@ -238,8 +239,8 @@ test('concurrent orders cannot oversell stock and conflicting batches do not los
   await executeCommand(db, admin, command('setWarehouseStock', [pid, 1]));
   const other = { ...store, userId: 'store-b-concurrency', storeId: 'store-b' };
   const outcomes = await Promise.allSettled([
-    executeCommand(db, store, command('submitOrder', ['store-a', { [pid]: 1 }, tokyoToday()])),
-    executeCommand(db, other, command('submitOrder', ['store-b', { [pid]: 1 }, tokyoToday()])),
+    executeCommand(db, store, command('submitOrder', ['store-a', { [pid]: 1 }, earliestStoreDeliveryDate()])),
+    executeCommand(db, other, command('submitOrder', ['store-b', { [pid]: 1 }, earliestStoreDeliveryDate()])),
   ]);
   assert.equal(outcomes.filter(value => value.status === 'fulfilled').length, 1);
   assert.match(outcomes.find(value => value.status === 'rejected').reason.message, /库存不足/);
@@ -252,7 +253,7 @@ test('concurrent orders cannot oversell stock and conflicting batches do not los
 
 test('simultaneous retries create exactly one order with one deduction', async () => {
   const { store, pid } = await setup('retry');
-  const request = command('submitOrder', ['store-a', { [pid]: 1 }, tokyoToday()]);
+  const request = command('submitOrder', ['store-a', { [pid]: 1 }, earliestStoreDeliveryDate()]);
   const outcomes = await Promise.all([executeCommand(db, store, request), executeCommand(db, store, request)]);
   assert.equal(new Set(outcomes.map(value => value.result.id)).size, 1);
   assert.equal(outcomes.filter(value => value.replayed).length, 1);
@@ -275,10 +276,10 @@ test('tenant isolation survives matching product, store, user and idempotency id
 test('stale quotes, mixed-unit carts and oversized inputs reject before any database mutation', async () => {
   const { admin, store, pid } = await setup('validation');
   const before = await loadState(db, store.tenantId);
-  await assert.rejects(executeCommand(db, store, command('submitOrder', ['store-a', { [pid]: 1 }, tokyoToday(), '', { [pid]: 'KG' }], {
+  await assert.rejects(executeCommand(db, store, command('submitOrder', ['store-a', { [pid]: 1 }, earliestStoreDeliveryDate(), '', { [pid]: 'KG' }], {
     expectedQuotes: { [pid]: { price: 99, unit: 'KG' } },
   })), { code: 'QUOTE_CHANGED' });
-  await assert.rejects(executeCommand(db, store, command('submitOrder', ['store-a', { [pid]: { KG: 1, 箱: 1 } }, tokyoToday()])), /一种单位/);
+  await assert.rejects(executeCommand(db, store, command('submitOrder', ['store-a', { [pid]: { KG: 1, 箱: 1 } }, earliestStoreDeliveryDate()])), /一种单位/);
   await assert.rejects(executeCommand(db, admin, command('addProduct', [{ name: 'x'.repeat(121), category: '冷冻品', unit: '箱' }])), /最多/);
   await assert.rejects(executeCommand(db, admin, command('addProduct', [{ name: '其他', category: '冷冻品', unit: '吨' }])), /有效计价单位/);
   await assert.rejects(executeCommand(db, admin, JSON.parse('{"type":"setWarehouseStock","args":["__proto__",1],"idempotencyKey":"bad-key","__proto__":{}}')), /字段/);
@@ -287,7 +288,7 @@ test('stale quotes, mixed-unit carts and oversized inputs reject before any data
 
 test('packing and delivery preserve validation, with store-scoped issues and confirmation', async () => {
   const { admin, store, pid } = await setup('delivery');
-  const { result: order } = await executeCommand(db, store, command('submitOrder', ['store-a', { [pid]: 1 }, tokyoToday()]));
+  const { result: order } = await executeCommand(db, store, command('submitOrder', ['store-a', { [pid]: 1 }, earliestStoreDeliveryDate()]));
   const other = { ...store, storeId: 'store-b' };
   await assert.rejects(executeCommand(db, other, command('recordIssue', [order.id, 'unknown'])), { status: 404 });
   await executeCommand(db, store, command('recordIssue', [order.id, '请检查外包装']));
@@ -316,7 +317,7 @@ test('many-line orders use bounded SQL statements rather than a write per item',
     prepare(...args) { prepareCount++; return db.prepare(...args); },
     async batch(statements) { batchSize = Math.max(batchSize, statements.length); return db.batch(statements); },
   };
-  const request = command('submitOrder', ['store-a', Object.fromEntries(state.products.map(product => [product.id, 1])), tokyoToday()], {
+  const request = command('submitOrder', ['store-a', Object.fromEntries(state.products.map(product => [product.id, 1])), earliestStoreDeliveryDate()], {
     expectedQuotes: Object.fromEntries(state.products.map(product => [product.id, { price: product.basePrice, taxBasis: 'unspecified', taxRate: null, unit: product.unit, perBase: 1 }])),
   });
   const response = await executeCommand(counted, { ...store, tenantId: 'forty-two-lines' }, request);
@@ -336,7 +337,7 @@ test('imports reject all rows atomically and cached results remain bound to the 
   const added = await executeCommand(db, admin, command('importProducts', [[{ name: '新食材', category: '冷冻品', unit: '袋', stock: 5, basePrice: 100 }]]));
   assert.equal(added.result.length, 1);
   assert.equal(added.state.products.length, 2);
-  const { result: order } = await executeCommand(db, store, command('submitOrder', ['store-a', { [pid]: 1 }, tokyoToday()]));
+  const { result: order } = await executeCommand(db, store, command('submitOrder', ['store-a', { [pid]: 1 }, earliestStoreDeliveryDate()]));
   const issue = command('recordIssue', [order.id, '请核对']);
   await executeCommand(db, store, issue);
   await assert.rejects(executeCommand(db, { ...store, storeId: 'store-b' }, issue), { status: 403 });
@@ -402,7 +403,7 @@ test('recycling persists through D1 and restores product metadata, units, stock 
   assert.deepEqual(scoped.state.prices[store.storeId], {});
   assert.deepEqual(scoped.state.quoteMeta[store.storeId], {});
   assert.deepEqual(scoped.state.unitQuotes[store.storeId], {});
-  await assert.rejects(executeCommand(db, store, command('submitOrder', [store.storeId, { [pid]: 1 }, tokyoToday()])), /回收站/);
+  await assert.rejects(executeCommand(db, store, command('submitOrder', [store.storeId, { [pid]: 1 }, earliestStoreDeliveryDate()])), /回收站/);
   await assert.rejects(executeCommand(db, admin, command('addProduct', [{ name: '牛骨', category: '冷冻品', unit: '箱', spec: '15KG/箱' }])), /回收站/);
 
   const restoreRequest = command('restoreProduct', [pid]);
@@ -423,7 +424,7 @@ test('recycling persists through D1 and restores product metadata, units, stock 
 test('recycling is admin-only and tenant-scoped while existing orders remain deliverable', async () => {
   const { admin, store, pid } = await setup('recycle-orders');
   const otherTenant = await setup('recycle-other-tenant');
-  const { result: order } = await executeCommand(db, store, command('submitOrder', [store.storeId, { [pid]: 1 }, tokyoToday()]));
+  const { result: order } = await executeCommand(db, store, command('submitOrder', [store.storeId, { [pid]: 1 }, earliestStoreDeliveryDate()]));
   const beforeRejected = await loadState(db, admin.tenantId);
   await assert.rejects(executeCommand(db, store, command('deleteProduct', [pid])), { status: 403 });
   await assert.rejects(executeCommand(db, store, command('restoreProduct', [pid])), { status: 403 });
@@ -479,7 +480,7 @@ test('store updates persist photo and address without replacing codes, quotes or
 test('deleting a store revokes all logins atomically and retains its order history', async () => {
   const { admin, store, pid } = await setup('store-delete');
   await executeCommand(db, admin, command('setStoreAllocation', [store.storeId, pid, 4]));
-  const { result: order } = await executeCommand(db, store, command('submitOrder', [store.storeId, { [pid]: 1 }, tokyoToday()]));
+  const { result: order } = await executeCommand(db, store, command('submitOrder', [store.storeId, { [pid]: 1 }, earliestStoreDeliveryDate()]));
   await db.prepare("INSERT INTO users (id, tenant_id, role, store_id, display_name, active, created_at) VALUES (?, ?, 'store', ?, '店长', 1, 0)").bind(store.userId, store.tenantId, store.storeId).run();
   await db.prepare('INSERT INTO sessions (hash, user_id, expires) VALUES (?, ?, 9999999999)').bind('store-session', store.userId).run();
   await db.prepare("INSERT INTO invites (hash, tenant_id, store_id, role, display_name, expires) VALUES (?, ?, ?, 'store', '备用', 9999999999)").bind('store-invite', store.tenantId, store.storeId).run();
@@ -498,7 +499,7 @@ test('deleting a store revokes all logins atomically and retains its order histo
   assert.equal(await db.prepare('SELECT hash FROM invites WHERE tenant_id = ? AND store_id = ?').bind(store.tenantId, store.storeId).first(), null);
   assert.equal((await executeCommand(db, admin, request)).replayed, true);
   await assert.rejects(getState(db, store), { status: 403 });
-  await assert.rejects(executeCommand(db, store, command('submitOrder', [store.storeId, { [pid]: 1 }, tokyoToday()])), { status: 403 });
+  await assert.rejects(executeCommand(db, store, command('submitOrder', [store.storeId, { [pid]: 1 }, earliestStoreDeliveryDate()])), { status: 403 });
   await executeCommand(db, admin, command('packLine', [order.id, pid, 1]));
   await executeCommand(db, admin, command('confirmPackLine', [order.id, pid]));
   await executeCommand(db, admin, command('setStage', [order.id, 'ready']));
@@ -508,7 +509,7 @@ test('deleting a store revokes all logins atomically and retains its order histo
 
 test('packing requires explicit admin confirmation and rejects partial or changed quantities', async () => {
   const { admin, store, pid } = await setup('packing-confirm');
-  const { result: order } = await executeCommand(db, store, command('submitOrder', [store.storeId, { [pid]: 2 }, tokyoToday()]));
+  const { result: order } = await executeCommand(db, store, command('submitOrder', [store.storeId, { [pid]: 2 }, earliestStoreDeliveryDate()]));
   await assert.rejects(executeCommand(db, admin, command('confirmPackLine', [order.id, pid])), /尚未补全/);
   await executeCommand(db, admin, command('packLine', [order.id, pid, 1]));
   await assert.rejects(executeCommand(db, admin, command('confirmPackLine', [order.id, pid])), /尚未补全/);
@@ -530,7 +531,7 @@ test('packing requires explicit admin confirmation and rejects partial or change
 test('packing checklist is atomic, retryable and scoped, with persisted private line notes', async () => {
   const { admin, store, pid } = await setup('packing-checklist');
   const other = await setup('packing-other-tenant');
-  const { result: order } = await executeCommand(db, store, command('submitOrder', [store.storeId, { [pid]: 2 }, tokyoToday()]));
+  const { result: order } = await executeCommand(db, store, command('submitOrder', [store.storeId, { [pid]: 2 }, earliestStoreDeliveryDate()]));
   const inventory = (await getState(db, admin)).state.inventory;
   await assert.rejects(executeCommand(db, store, command('setPackLineDone', [order.id, pid, true])), { status: 403 });
   await assert.rejects(executeCommand(db, store, command('setPackingNote', [order.id, pid, '越权备注'])), { status: 403 });
@@ -595,7 +596,7 @@ test('store catalogue excludes unpriced items and other-store prices while retai
   assert.equal(own.prices['store-a'][hidden.id], undefined);
   assert.deepEqual(Object.keys(own.prices), ['store-a']);
   assert.equal((await getState(db, {...store, storeId:'store-b'})).state.products.some(p => p.id === hidden.id), true);
-  await executeCommand(db, store, command('submitOrder', ['store-a', {[pid]:1}, tokyoToday(), '']));
+  await executeCommand(db, store, command('submitOrder', ['store-a', {[pid]:1}, earliestStoreDeliveryDate(), '']));
   await executeCommand(db, admin, command('setSaleUnits', [pid, [{unit:'袋',perBase:2}]]));
   const historical = (await getState(db, store)).state;
   assert.equal(historical.products.find(p => p.id === pid).catalogueHidden, true);
@@ -640,7 +641,7 @@ test('report history pages past 100 orders without crossing tenants/stores or mi
 
 test('whole-line shortage releases reservation once, preserves source, blocks store access and supports versioned restore',async()=>{
  const {admin,store,pid}=await setup('whole-line-shortage');
- const {result:order}=await executeCommand(db,store,command('submitOrder',[store.storeId,{[pid]:2},tokyoToday()]));
+ const {result:order}=await executeCommand(db,store,command('submitOrder',[store.storeId,{[pid]:2},earliestStoreDeliveryDate()]));
  const mark=command('setPackingShortage',[order.id,pid,true,0]);
  await assert.rejects(executeCommand(db,store,mark),{status:403});
  const other=await setup('whole-line-other');await assert.rejects(executeCommand(db,other.admin,mark),{status:404});
@@ -652,7 +653,7 @@ test('whole-line shortage releases reservation once, preserves source, blocks st
  const restored=await executeCommand(db,admin,command('setPackingShortage',[order.id,pid,false,1]));assert.equal(restored.state.inventory[pid],8);assert.equal(restored.result.items[0].shortageExcluded,false);assert.equal(restored.result.items[0].packingConfirmed,false);
 });
 test('stale shortage cannot override a completed check and all-shortage order cannot enter delivery',async()=>{
- const {admin,store,pid}=await setup('shortage-concurrency'),{result:order}=await executeCommand(db,store,command('submitOrder',[store.storeId,{[pid]:2},tokyoToday()]));
+ const {admin,store,pid}=await setup('shortage-concurrency'),{result:order}=await executeCommand(db,store,command('submitOrder',[store.storeId,{[pid]:2},earliestStoreDeliveryDate()]));
  await executeCommand(db,admin,command('setPackLineDone',[order.id,pid,true]));
  await assert.rejects(executeCommand(db,admin,command('setPackingShortage',[order.id,pid,true,0])),{status:409});
  await executeCommand(db,admin,command('setPackingShortage',[order.id,pid,true,1]));

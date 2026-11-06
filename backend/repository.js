@@ -3,6 +3,7 @@ import { resolveJapanAddress } from '../src/shared/japan-addresses.js';
 import { deriveNotificationEvents } from '../src/shared/notification-domain.js';
 import { notificationStatements } from './notifications.js';
 import { isDocumentTemplate } from '../src/shared/document-templates.js';
+import { storeDeliveryDeadline } from '../src/shared/store-order-policy.js';
 
 const MAX_ACTIVE_ORDERS = 1000;
 const MAX_PRODUCTS = 5000;
@@ -14,10 +15,10 @@ const COMMANDS = new Set([
   'applyAttachmentRows', 'createDispatchOrder',
   'setWarehouseStock', 'setStoreAllocation', 'setStoreUnitAllocation',
   'setPrice', 'setUnitQuote', 'setSaleUnits', 'setSaleUnitEquations', 'setWarehouseUnitStock', 'addProduct', 'deleteProduct', 'restoreProduct', 'addStore', 'updateStore', 'deleteStore',
-  'submitOrder', 'setStage', 'packLine', 'confirmPackLine', 'setPackLineDone', 'setPackingShortage', 'setPackingNote', 'resolvePackingIssue', 'remindOrder', 'recordIssue', 'resolveOrderIssue', 'confirmDelivery', 'setStock', 'importProducts',
+  'submitOrder', 'updateStoreOrder', 'cancelStoreOrder', 'setStage', 'packLine', 'confirmPackLine', 'setPackLineDone', 'setPackingShortage', 'setPackingNote', 'resolvePackingIssue', 'remindOrder', 'recordIssue', 'resolveOrderIssue', 'confirmDelivery', 'setStock', 'importProducts',
   'purgeManualTask', 'addManualTask', 'setManualTaskDone', 'setManualTaskDueDate', 'deleteManualTask', 'restoreManualTask',
 ]);
-const STORE_COMMANDS = new Set(['submitOrder', 'remindOrder', 'recordIssue', 'confirmDelivery']);
+const STORE_COMMANDS = new Set(['submitOrder', 'updateStoreOrder', 'cancelStoreOrder', 'remindOrder', 'recordIssue', 'confirmDelivery']);
 const clone = value => value !== null && typeof value === 'object' ? structuredClone(value) : value;
 const json = value => JSON.stringify(value);
 const own = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
@@ -101,17 +102,19 @@ async function readSnapshot(db, tenantId, storeId = null) {
     db.prepare('SELECT core_json, revision FROM tenants WHERE id = ?').bind(tenantId),
     db.prepare('SELECT data_json FROM products WHERE tenant_id = ? ORDER BY rowid LIMIT ?').bind(tenantId, MAX_PRODUCTS + 1),
     db.prepare(`SELECT data_json, stage FROM (
-      SELECT data_json, stage, created_at FROM orders WHERE tenant_id = ?${orderScope} AND stage != 'delivered' ORDER BY created_at DESC LIMIT ${MAX_ACTIVE_ORDERS + 1}
+      SELECT data_json, stage, created_at FROM orders WHERE tenant_id = ?${orderScope} AND stage NOT IN ('delivered','cancelled') ORDER BY created_at DESC LIMIT ${MAX_ACTIVE_ORDERS + 1}
     ) UNION ALL SELECT data_json, stage FROM (
       SELECT data_json, stage, created_at FROM orders WHERE tenant_id = ?${orderScope} AND stage = 'delivered' ORDER BY created_at DESC LIMIT 100
-    )`).bind(...bindings, ...bindings),
+    ) UNION ALL SELECT data_json, stage FROM (
+      SELECT data_json, stage, created_at FROM orders WHERE tenant_id = ?${orderScope} AND stage = 'cancelled' ORDER BY created_at DESC LIMIT 100
+    )`).bind(...bindings, ...bindings, ...bindings),
     db.prepare(`SELECT data_json FROM documents WHERE tenant_id = ?${storeId ? ' AND store_id = ?' : ''} ORDER BY created_at DESC LIMIT ?`)
       .bind(...bindings, MAX_DOCUMENTS + 1),
   ]);
   const tenant = tenantResult.results[0];
   if (!tenant) reject('公司资料尚未初始化。', 404, 'TENANT_NOT_FOUND');
   if (productResult.results.length > MAX_PRODUCTS) reject('商品数量超过当前加载上限。', 409, 'CAPACITY_LIMIT');
-  if (orderResult.results.filter(row => row.stage !== 'delivered').length > MAX_ACTIVE_ORDERS) {
+  if (orderResult.results.filter(row => !['delivered','cancelled'].includes(row.stage)).length > MAX_ACTIVE_ORDERS) {
     reject('未完成订单超过当前处理上限，请先联系管理员处理积压订单。', 409, 'ACTIVE_ORDER_LIMIT');
   }
   if (documentResult.results.length > MAX_DOCUMENTS) reject('单据数量超过当前加载上限，请联系管理员归档。', 409, 'CAPACITY_LIMIT');
@@ -139,8 +142,8 @@ function safeQuote(quote = {}) {
 }
 
 function safeOrder(order) {
-  const result = select(order, ['id', 'storeId', 'storeName', 'date', 'deliveryDate', 'submittedAt', 'stage', 'isDemo', 'origin', 'note', 'departedAt', 'deliveredAt', 'receivedBy', 'issue', 'issueReportedAt', 'issueResolvedAt', 'shipping', 'shippingTax']);
-  result.items = (order.items || []).map(item => select(item, ['productId', 'productName', 'spec', 'qty', 'price', 'packedQty', 'packingConfirmed', 'shortageExcluded', 'unit', 'baseQty', 'perBase', 'taxBasis', 'taxRate', 'quoteKind']));
+  const result = select(order, ['id', 'storeId', 'storeName', 'date', 'deliveryDate', 'submittedAt', 'stage', 'isDemo', 'origin', 'note', 'departedAt', 'deliveredAt', 'receivedBy', 'issue', 'issueReportedAt', 'issueResolvedAt', 'shipping', 'shippingTax','editVersion','updatedAt','cancelledAt']);
+  result.items = (order.items || []).map(item => select(item, ['productId', 'productName', 'spec', 'qty', 'price', 'packedQty', 'packingConfirmed', 'packingVersion', 'shortageExcluded', 'unit', 'baseQty', 'perBase', 'taxBasis', 'taxRate', 'quoteKind']));
   return result;
 }
 
@@ -156,6 +159,7 @@ function projectState(state, principal) {
     // Each DB snapshot belongs to this request; only the top-level omission
     // needs a new object. No shared cache or caller-owned state is exposed.
     const result = { ...state };
+    result.settings={...state.settings,cutoffTime:'04:00',cutoffTimezone:'Asia/Tokyo',cutoffBasis:'deliveryDate'};
     delete result.privateMaterials;
     return result;
   }
@@ -189,7 +193,7 @@ function projectState(state, principal) {
     orders: ownOrders.map(safeOrder),
     documents: state.documents.filter(document => document.storeId === sid).map(safeDocument),
     reminders: (state.reminders || []).filter(reminder => orderIds.has(reminder.orderId)).map(reminder => select(reminder, ['id', 'orderId', 'createdAt'])),
-    settings: select(state.settings || {}, ['companyName', 'cutoffTime', 'deliveryWindow', 'currency', 'language']),
+    settings: {...select(state.settings || {}, ['companyName', 'deliveryWindow', 'currency', 'language']),cutoffTime:'04:00',cutoffTimezone:'Asia/Tokyo',cutoffBasis:'deliveryDate'},
     materialSummary: {}, priceHistory: [], activeStoreId: sid, cart: {}, cartUnits: {},
   };
 }
@@ -209,7 +213,7 @@ export async function getOrderHistory(db, principal, {cursor=0,revision}={}) {
   const [tenantResult,rows] = await db.batch([
     db.prepare('SELECT revision,core_json FROM tenants WHERE id=?').bind(principal.tenantId),
     db.prepare(`SELECT rowid AS cursor,data_json FROM orders WHERE tenant_id=? ${principal.role==='store'?'AND store_id=?':''}
-      AND stage='delivered' AND rowid>? ORDER BY rowid LIMIT 101`).bind(...bindings),
+      AND stage IN ('delivered','cancelled') AND rowid>? ORDER BY rowid LIMIT 101`).bind(...bindings),
   ]);
   const tenant=tenantResult.results[0];
   if (!tenant) reject('公司资料尚未初始化。',404,'TENANT_NOT_FOUND');
@@ -260,6 +264,7 @@ function validateCommand(principal, command) {
   inspectJson(command);
   if (!COMMANDS.has(command.type)) reject('不支持这项操作。', 400, 'UNKNOWN_COMMAND');
   if (!Array.isArray(command.args) || command.args.length > 6) reject('操作参数不正确。');
+  if(command.expectedOrderVersion!==undefined&&(!Number.isSafeInteger(command.expectedOrderVersion)||command.expectedOrderVersion<0))reject('订单版本不正确，请刷新后重试。',409,'ORDER_CHANGED');
   identifier(command.idempotencyKey, '请求编号');
   if (principal.role === 'store' && !STORE_COMMANDS.has(command.type)) reject('门店账号不能执行这项管理操作。', 403, 'FORBIDDEN');
   const versionAt=index=>{if(!Number.isSafeInteger(command.args[index])||command.args[index]<0)reject('请刷新页面后重新编辑。');};
@@ -335,6 +340,26 @@ function validateCommand(principal, command) {
     if (command.args.length !== 1) reject('异常操作参数不正确。');
     identifier(command.args[0], '订单');
   }
+  if (['updateStoreOrder','cancelStoreOrder'].includes(command.type)) {
+    if(principal.role!=='store')reject('请从门店端修改或撤销本店订单。',403,'FORBIDDEN');
+    const editing=command.type==='updateStoreOrder';
+    if(command.args.length!==(editing?3:2))reject('订单操作参数不正确。');
+    identifier(command.args[0],'订单');
+    const version=command.args[editing?2:1];
+    if(!Number.isSafeInteger(version)||version<0)reject('订单版本不正确，请刷新后重试。',409,'ORDER_CHANGED');
+    if(editing) {
+      const changes=command.args[1];plainObject(changes,'订单修改');
+      if(Object.keys(changes).some(key=>!['quantities','units','note'].includes(key)))reject('只能修改订单商品、数量和备注。');
+      plainObject(changes.quantities,'商品数量');plainObject(changes.units,'售卖单位');
+      if(!Object.keys(changes.quantities).length||Object.keys(changes.quantities).length>100||Object.keys(changes.units).length>100)reject('每张订单需包含 1～100 种商品。');
+      for(const [id,qty] of Object.entries(changes.quantities)) {identifier(id,'商品');if(typeof qty!=='number'||!Number.isFinite(qty)||qty<=0)reject('商品数量须大于零。');}
+      for(const [id,unit] of Object.entries(changes.units)){identifier(id,'商品');if(typeof unit!=='string'||unit.length>32||!own(changes.quantities,id))reject('售卖单位不正确。');}
+      if(typeof changes.note!=='string')reject('订单备注请填写有效文字。');
+      textField(changes.note,'订单备注',1000);
+      plainObject(command.expectedQuotes,'报价');
+      if(Object.keys(command.expectedQuotes).length>100)reject('报价数量过多。');
+    }
+  }
   if (['submitOrder','createDispatchOrder'].includes(command.type)) {
     const dispatch=command.type==='createDispatchOrder';
     if(dispatch?command.args.length!==6:command.args.length>5)reject('订单操作参数不正确。');
@@ -353,7 +378,7 @@ function validateCommand(principal, command) {
     if (Object.keys(command.args[1]).length > 100) reject('每张订单最多包含 100 种商品。');
     for (const id of Object.keys(command.args[1])) identifier(id, '商品');
     textField(command.args[2], '配送日期', 10, true);
-    if (!dispatch && command.args[2] < tokyoToday()) reject('配送日期不能早于日本当地今日。');
+    if(!dispatch&&principal.role!=='store'&&command.args[2]<tokyoToday())reject('配送日期不能早于日本当地今日。');
     textField(command.args[3], '订单备注', 1000);
     if (command.args[4] != null) {
       plainObject(command.args[4], '售卖单位');
@@ -464,10 +489,35 @@ function applyCommand(model, principal, command) {
         address:[divisions.prefecture,divisions.municipality,divisions.ward,(value.addressDetail || '').trim()].filter(Boolean).join('') });
     }
   }
-  if (['setStage', 'packLine', 'confirmPackLine', 'setPackLineDone', 'setPackingShortage', 'setPackingNote', 'resolvePackingIssue', 'remindOrder', 'recordIssue', 'resolveOrderIssue', 'confirmDelivery'].includes(command.type)) assertOrderAccess(model, principal, args[0]);
+  if (['setStage', 'packLine', 'confirmPackLine', 'setPackLineDone', 'setPackingShortage', 'setPackingNote', 'resolvePackingIssue', 'remindOrder', 'recordIssue', 'resolveOrderIssue', 'confirmDelivery'].includes(command.type)) {
+    const order=assertOrderAccess(model,principal,args[0]);
+    if(['setStage','packLine','confirmPackLine','setPackLineDone','setPackingShortage','setPackingNote','resolvePackingIssue'].includes(command.type)&&((order.editVersion||0)>0||command.expectedOrderVersion!==undefined)&&command.expectedOrderVersion!==(order.editVersion||0))reject('订单商品已修改，请刷新并重新核对配货。',409,'ORDER_CHANGED');
+  }
+  if(['updateStoreOrder','cancelStoreOrder'].includes(command.type)) {
+    const order=assertOrderAccess(model,principal,args[0]);
+    if(command.type==='updateStoreOrder'){
+      const changes=args[1],added={};
+      for(const [pid,qty] of Object.entries(changes.quantities)){
+        const unit=changes.units[pid]||order.items.find(line=>line.productId===pid)?.unit||model.getProduct(pid)?.unit;
+        if(!order.items.some(line=>line.productId===pid&&(line.unit||model.getProduct(pid)?.unit)===unit)){
+          const expected=command.expectedQuotes[pid];
+          if(!expected||['unit','price','taxBasis','taxRate','perBase'].some(key=>!own(expected,key)))reject('新增商品报价不完整，请刷新后确认。',409,'QUOTE_CHANGED');
+          added[pid]=qty;
+        }
+      }
+      assertExpectedQuotes(model,[order.storeId,added,order.deliveryDate,changes.note,changes.units],command.expectedQuotes);
+    }
+    const historyCount=order.changeHistory?.length||0,updated=model[command.type](...args);
+    if((updated.changeHistory?.length||0)>historyCount){
+      updated.updatedBy=principal.userId;
+      if(command.type==='cancelStoreOrder')updated.cancelledBy=principal.userId;
+      updated.changeHistory.at(-1).actorId=principal.userId;
+    }
+    return updated;
+  }
   if (['submitOrder','createDispatchOrder'].includes(command.type)) {
     assertExpectedQuotes(model, args, command.expectedQuotes);
-    if (model.state.orders.filter(order => order.stage !== 'delivered').length >= MAX_ACTIVE_ORDERS) reject('未完成订单已达上限，请联系管理员处理。', 409, 'ACTIVE_ORDER_LIMIT');
+    if (model.state.orders.filter(order => !['delivered','cancelled'].includes(order.stage)).length >= MAX_ACTIVE_ORDERS) reject('未完成订单已达上限，请联系管理员处理。', 409, 'ACTIVE_ORDER_LIMIT');
     const order = model[command.type](...args);
     order.id = `CK-${tokyoToday().replaceAll('-', '')}-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
     order.date = tokyoToday();
@@ -508,12 +558,12 @@ async function requestHash(command) {
   // Canonical key ordering makes network retries independent of JSON key order.
   const canonical = value => value && typeof value === 'object'
     ? Array.isArray(value) ? value.map(canonical) : Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value;
-  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(json(canonical({ type: command.type, args: command.args, expectedQuotes: command.expectedQuotes || null }))));
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(json(canonical({ type: command.type, args: command.args, expectedQuotes: command.expectedQuotes || null,...(command.expectedOrderVersion!==undefined?{expectedOrderVersion:command.expectedOrderVersion}:{}) }))));
   return Array.from(new Uint8Array(bytes), value => value.toString(16).padStart(2, '0')).join('');
 }
 
 function projectResult(result, principal, type) {
-  if (principal.role === 'store' && ['submitOrder', 'confirmDelivery', 'recordIssue'].includes(type)) return safeOrder(result);
+  if (principal.role === 'store' && ['submitOrder', 'updateStoreOrder', 'cancelStoreOrder', 'confirmDelivery', 'recordIssue'].includes(type)) return safeOrder(result);
   return clone(result ?? null);
 }
 
@@ -543,6 +593,14 @@ export async function executeCommand(db, principal, command, {expectedRevision,w
     if (principal.role === 'store' && !previous.stores.some(store => store.id === principal.storeId && !store.deletedAt)) reject('门店账号未关联有效门店。', 403, 'STORE_NOT_FOUND');
     const next = clone(previous);
     const model = modelFor(next);
+    let cutoff=null;
+    const storeOperation=principal.role==='store'&&command.type==='submitOrder';
+    if(storeOperation){
+      const date=command.type==='submitOrder'?command.args[2]:assertOrderAccess(model,principal,command.args[0]).deliveryDate;
+      cutoff=storeDeliveryDeadline(date);
+      if(!Number.isFinite(cutoff))reject('请选择有效的配送日期。');
+      if(Date.now()>=cutoff)reject('该配送日期已截单，请选择其他配送日期。',409,'ORDER_CUTOFF');
+    }
     let result;
     try { result = applyCommand(model, principal, command); }
     catch (error) {
@@ -561,8 +619,8 @@ export async function executeCommand(db, principal, command, {expectedRevision,w
     if (new TextEncoder().encode(coreJson).byteLength > 1500000) reject('公司资料超过当前容量，请联系管理员归档。', 409, 'CAPACITY_LIMIT');
     const statements = [
       // writeGuard is supplied only by trusted server callers, never read from command JSON.
-      db.prepare('UPDATE tenants SET core_json = ?, revision = revision + 1 WHERE id = ? AND revision = ?'+(writeGuard?' AND ('+writeGuard.sql+')':''))
-        .bind(coreJson, principal.tenantId, revision,...(writeGuard?.params||[])),
+      db.prepare('UPDATE tenants SET core_json = ?, revision = revision + 1 WHERE id = ? AND revision = ?'+(writeGuard?' AND ('+writeGuard.sql+')':'')+(cutoff!==null?" AND CAST(strftime('%s','now') AS INTEGER) < ?":''))
+        .bind(coreJson, principal.tenantId, revision,...(writeGuard?.params||[]),...(cutoff!==null?[cutoff/1000]:[])),
       db.prepare('INSERT INTO business_write_assertion (id, ok) VALUES (?, changes())').bind(guardId),
       ...(principal.accountRole ? [db.prepare('INSERT INTO account_audit(id,tenant_id,store_id,actor_id,actor_name,action,target_id,created_at) VALUES(?,?,?,?,?,?,?,?)').bind(crypto.randomUUID(),principal.tenantId,principal.storeId||null,principal.userId,principal.displayName,command.type,typeof result?.id==='string'?result.id:null,Math.floor(Date.now()/1000))] : []),
       ...entityStatements(db, principal.tenantId, {
@@ -588,6 +646,7 @@ export async function executeCommand(db, principal, command, {expectedRevision,w
     ];
     try {
       await beforeCommit?.();
+      if(cutoff!==null&&Date.now()>=cutoff)reject('该配送日期已截单，请选择其他配送日期。',409,'ORDER_CUTOFF');
       await db.batch(statements);
       return { result: projectResult(result, principal, command.type), state: projectState(next, principal), revision: revision + 1, replayed: false };
     } catch (error) {

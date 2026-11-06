@@ -7,7 +7,7 @@ export function countDeliveryOrders(orders,{from,to,storeId='',includeDemo=false
   orderCalendarRange(from,to);const counts=new Map();
   for(const order of orders){
     const day=order.deliveryDate;
-    if(order.deletedAt||!validDay(day)||day<from||day>to||(storeId&&order.storeId!==storeId)||(!includeDemo&&order.isDemo))continue;
+    if(order.deletedAt||order.stage==='cancelled'||!validDay(day)||day<from||day>to||(storeId&&order.storeId!==storeId)||(!includeDemo&&order.isDemo))continue;
     counts.set(day,(counts.get(day)||0)+1);
   }
   return {counts:[...counts].sort(([a],[b])=>a.localeCompare(b)).map(([date,count])=>({date,count}))};

@@ -19,10 +19,11 @@ async function until(condition,label='the UI did not settle'){
   assert.fail(label);
 }
 function click(document,selector){const node=document.querySelector(selector);assert.ok(node,selector);node.click();return node;}
-async function fixture(t,{platform=false,url='https://profile.example.test/?page=overview',person=principal(),initialState=null,features={},requestOverride=null}={}){
+async function fixture(t,{platform=false,url='https://profile.example.test/?page=overview',person=principal(),initialState=null,features={},requestOverride=null,now=null}={}){
   const errors=[],calls=[],console=new VirtualConsole();console.on('jsdomError',error=>errors.push(error));
   const dom=new JSDOM('<!doctype html><div id="app"></div><div id="overlay-root"></div><div id="toast-container"></div>',{url,runScripts:'outside-only',pretendToBeVisual:true,virtualConsole:console});
   const {window}=dom,state=initialState||makeState();
+  if(now)window.Date.now=now;
   window.matchMedia=()=>({matches:true,addEventListener(){},removeEventListener(){},addListener(){},removeListener(){}});
   window.ResizeObserver=class{observe(){}unobserve(){}disconnect(){}};
   window.scrollTo=()=>{};window.HTMLElement.prototype.scrollIntoView=()=>{};
@@ -50,6 +51,31 @@ async function fixture(t,{platform=false,url='https://profile.example.test/?page
   await until(()=>window.document.querySelector('.sidebar-profile'));
   return {window,document:window.document,calls};
 }
+
+test('store delivery date defaults to today before Tokyo 04:00 and tomorrow at cutoff',async t=>{
+  for(const [now,expected] of [['2026-11-02T03:59:59+09:00','2026-11-02'],['2026-11-02T04:00:00+09:00','2026-11-03']]){
+    const h=await fixture(t,{url:'https://profile.example.test/?login=store&page=products',person:principal({role:'store',storeId:'store-a'}),now:()=>Date.parse(now)});
+    const date=h.document.getElementById('delivery-date');assert.equal(date.value,expected);assert.equal(date.min,expected);
+  }
+});
+
+test('a checkout left open across cutoff is rejected before sending and retains its draft',async t=>{
+  let time=Date.parse('2026-11-02T03:59:59+09:00');const state=makeState();state.products=[{id:'p1',name:'截止测试',unit:'袋',category:'冷冻品',stockUnlimited:true}];state.prices={'store-a':{p1:100}};state.cart={p1:2};state.cartNote='保留备注';
+  const h=await fixture(t,{url:'https://profile.example.test/?login=store&page=products',person:principal({role:'store',storeId:'store-a'}),initialState:state,now:()=>time});
+  assert.equal(h.document.getElementById('delivery-date').value,'2026-11-02');time=Date.parse('2026-11-02T04:00:00+09:00');click(h.document,'[data-action="submit-order"]');
+  await until(()=>h.document.querySelector('.toast.error'));
+  assert.match(h.document.querySelector('.toast.error').textContent,/截单/);assert.equal(h.calls.filter(row=>row.path==='/api/commands').length,0);assert.equal(h.document.getElementById('order-note').value,'保留备注');
+});
+
+test('cancelled orders stay visible in management daily filters and details without fulfillment or PDF actions',async t=>{
+  const state=makeState();state.orders=[{id:'cancelled-test',storeId:'store-a',deliveryDate:'2026-11-02',submittedAt:'2026-11-01T10:00:00Z',stage:'cancelled',cancelledAt:'2026-11-01T11:00:00Z',editVersion:1,items:[{productId:'old-product',productName:'原商品',unit:'袋',qty:2,price:100,taxBasis:'unspecified',taxRate:null}],shipping:0,shippingTax:0}];
+  const h=await fixture(t,{url:'https://profile.example.test/?page=orders&date=2026-11-02',initialState:state});
+  assert.match(h.document.querySelector('[data-status="cancelled"]').textContent,/已撤销\s*1/);click(h.document,'[data-status="cancelled"]');await nextTurn();
+  assert.match(h.document.querySelector('[data-cancelled-order]').textContent,/测试门店.*cancelled-test/s);assert.equal(h.document.querySelector('[data-action="stage"],[data-action="order-pdf"],[data-action="daily-order-pdf"]'),null);
+  const detail=await fixture(t,{url:'https://profile.example.test/?page=orders&order=cancelled-test',initialState:state});
+  assert.match(detail.document.querySelector('[data-cancelled-order]').textContent,/不计入配送和结算/);assert.equal(detail.document.querySelector('[data-action="stage"],[data-action="order-pdf"],[data-action="pack-line"]'),null);
+  await nextTurn();
+});
 
 for (const scenario of [
   {label:'management inventory',query:'?page=catalogue',id:'catalogue-search'},
@@ -178,7 +204,7 @@ test('individual store orders retain saved item names and units when catalogue c
 });
 
 test('slow order submission locks cart fields across page navigation and restores them on failure',async t=>{
-  const state=makeState();state.products=[{id:'p1',name:'待提交商品',unit:'袋',category:'冷冻品',stockUnlimited:true,saleUnits:[{unit:'袋',perBase:1},{unit:'箱',perBase:.1}]}];state.prices={'store-a':{p1:100}};state.cart={p1:2};state.cartNote='原备注';state.cartDeliveryDate='2026-11-02';
+  const state=makeState();state.products=[{id:'p1',name:'待提交商品',unit:'袋',category:'冷冻品',stockUnlimited:true,saleUnits:[{unit:'袋',perBase:1},{unit:'箱',perBase:.1}]}];state.prices={'store-a':{p1:100}};state.cart={p1:2};state.cartNote='原备注';state.cartDeliveryDate='2030-01-02';
   let rejectSubmission;const waiting=new Promise((resolve,reject)=>rejectSubmission=reject),sent=[];
   const {document,window}=await fixture(t,{url:'https://profile.example.test/?login=store&page=products',person:principal({role:'store',storeId:'store-a'}),initialState:state,requestOverride:(route,body)=>{if(route==='/api/commands'){sent.push(body);return waiting;}}});
   document.querySelector('#order-note').dispatchEvent(new window.Event('input',{bubbles:true}));

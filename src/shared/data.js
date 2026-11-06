@@ -7,6 +7,7 @@ import {
 import { isLegacyShortageNote, isPackingShortage, packingLineDone } from './notification-domain.js';
 import { resolveUnitPrice } from './unit-pricing.js';
 import {dispatchPrice} from './dispatch-price.js';
+import {storeOrderEditPolicy} from './store-order-policy.js';
 
 export const DEMO_DATE = '2026-10-08';
 export const STORAGE_KEY = 'kuraflow-business-preview-v2';
@@ -202,7 +203,7 @@ function seedState() {
     priceHistory: [], cart: {}, activeStoreId: materialStores[0]?.id || '', reminders: [], manualTasks: [],
     settings: {
       companyName: typeof company === 'string' ? company : company.name || company.companyName || '每度商事',
-      cutoffTime: '22:00', deliveryWindow: '09:00–12:00', currency: 'JPY', language: 'zh-CN',
+      cutoffTime: '04:00', deliveryWindow: '09:00–12:00', currency: 'JPY', language: 'zh-CN',
     },
   };
   const demoStore = state.stores.find(store => store.id === 's-kobe');
@@ -789,6 +790,165 @@ export class KitchenModel {
     return this.buildOrder(storeId,cart,deliveryDate,note,units,false);
   }
 
+  storeOrderMutationTime() {
+    const now = typeof this.orderNow === 'function' ? this.orderNow() : Date.now();
+    const time = now instanceof Date ? now.getTime() : typeof now === 'number' ? now : Date.parse(now);
+    if (!Number.isFinite(time)) throw new Error('暂时无法确认下单时间，请刷新后重试。');
+    return time;
+  }
+
+  requireStoreOrderEdit(orderId, expectedVersion, now, allowCancelled = false) {
+    const order = this.state.orders.find(row => row.id === orderId);
+    if (!order) throw new Error('订单不存在。');
+    if (!Number.isSafeInteger(expectedVersion) || expectedVersion < 0 || expectedVersion !== (order.editVersion || 0)) {
+      throw Object.assign(new Error('订单已更新，请重新打开后再操作。'), {status:409,publicError:true});
+    }
+    if (allowCancelled && order.stage === 'cancelled') return order;
+    const policy = storeOrderEditPolicy(order, now);
+    if (!policy.editable) throw Object.assign(new Error(policy.reason), {status:409,publicError:true});
+    if (!this.getStore(order.storeId) || this.getStore(order.storeId).deletedAt) throw new Error('门店不存在或已删除。');
+    return order;
+  }
+
+  savedOrderLineFactor(item) {
+    const product = this.getProduct(item.productId);
+    if (!product) throw new Error('原订单商品资料缺失，请联系厨房。');
+    let factor = Number(item.perBase);
+    if (!Number.isFinite(factor) || factor <= 0) {
+      const base = Number(item.baseQty), qty = Number(item.qty);
+      if (Number.isFinite(base) && base > 0 && Number.isFinite(qty) && qty > 0) factor = qty / base;
+      else if (!item.unit || item.unit === product.unit) factor = 1;
+    }
+    if (!Number.isFinite(factor) || factor <= 0) throw new Error('原订单单位换算不明确，请联系厨房。');
+    return factor;
+  }
+
+  releaseStoreOrderReservations(order) {
+    for (const item of deliveryItems(order)) {
+      const product = this.getProduct(item.productId), factor = this.savedOrderLineFactor(item);
+      const base = item.baseQty == null ? Number(item.qty) / factor : Number(item.baseQty);
+      if (!Number.isFinite(base) || base <= 0) throw new Error('原订单库存数量不明确，请联系厨房。');
+      const stock = this.getStock(item.productId), allocation = this.getAllocation(order.storeId,item.productId);
+      if (stock !== null) {
+        const next = roundQuantity(stock + base,product.unit);
+        if (!Number.isFinite(next) || next > Number.MAX_SAFE_INTEGER / 1000) throw new Error('库存数量超出可保存范围，请联系厨房。');
+        this.state.inventory[item.productId] = next;product.stock = next;
+      }
+      if (allocation !== null) {
+        const next = roundQuantity(allocation + base,product.unit);
+        if (!Number.isFinite(next) || next > Number.MAX_SAFE_INTEGER / 1000) throw new Error('门店额度超出可保存范围，请联系厨房。');
+        this.state.storeAllocations[order.storeId][item.productId] = next;
+      }
+    }
+  }
+
+  updateStoreOrder(orderId, changes, expectedVersion) {
+    const now = this.storeOrderMutationTime(), order = this.requireStoreOrderEdit(orderId,expectedVersion,now);
+    const plain = value => value && typeof value === 'object' && !Array.isArray(value) && [Object.prototype,null].includes(Object.getPrototypeOf(value));
+    if (!plain(changes) || Object.keys(changes).some(key => !['quantities','units','note'].includes(key)) || !plain(changes.quantities) || !plain(changes.units || {})) throw new Error('订单修改内容格式不正确。');
+    const note = changes.note === undefined ? String(order.note || '') : changes.note;
+    if (typeof note !== 'string' || note.length > 1000 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(note)) throw new Error('订单备注请填写有效文字，最多 1000 字。');
+    const units = changes.units || {}, previous = new Map();
+    for (const line of order.items) {
+      if (previous.has(line.productId)) throw new Error('原订单包含重复商品，请联系厨房修改。');
+      previous.set(line.productId,line);
+    }
+    for (const key of Object.keys(units)) if (!Object.hasOwn(changes.quantities,key)) throw new Error('订货单位包含未选择的商品。');
+    // Validate stock and every replacement line on a disposable snapshot. A
+    // later invalid product or quantity must never release the original stock.
+    const trial = Object.create(KitchenModel.prototype);trial.state = clone(this.state);trial.save = () => trial.state;
+    trial.releaseStoreOrderReservations(order);
+    const trialOrder = trial.state.orders.find(row => row.id === order.id), stamp = new Date(now).toISOString();
+    const nextPackingVersion = productId => Math.max(0,...order.items.filter(line=>line.productId===productId).map(line=>line.packingVersion||0),...(order.changeHistory||[]).flatMap(entry=>(entry.before?.items||[]).filter(line=>line.productId===productId).map(line=>line.packingVersion||0))) + 1;
+    const items = [];
+    for (const [productId,rawQty] of Object.entries(changes.quantities)) {
+      const product = trial.getProduct(productId), old = previous.get(productId);
+      if (!product) throw new Error('订货单中有不存在的商品。');
+      if (!['number','string'].includes(typeof rawQty) || isBlank(rawQty)) throw new Error('请填写有效的订货数量。');
+      const unit = units[productId] || old?.unit || product.unit;
+      const qty = quantity(rawQty,unit,'订货数量');
+      if (qty === 0) continue;
+      const sameUnit = old && unit === (old.unit || product.unit);
+      const lineChanged = !sameUnit || qty !== old.qty;
+      const excluded = old?.shortageExcluded === true && !lineChanged;
+      const increasing = !sameUnit || qty > old.qty || old?.shortageExcluded === true && lineChanged;
+      let quote, factor;
+      if (increasing) {
+        if (product.deletedAt) throw new Error('商品已删除，不能增加订货数量。');
+        trial.requireSaleUnit(productId,unit);
+        quote = trial.getUnitQuote(order.storeId,productId,unit);
+        if (quote.price === null || !Number.isFinite(quote.price)) throw new Error('商品当前不可订购，请联系厨房。');
+      }
+      if (sameUnit) {
+        factor = trial.savedOrderLineFactor(old);
+        if (increasing && (isBlank(old.price) || !Number.isFinite(old.price))) throw new Error('原订单单价未确定，请联系厨房。');
+      } else factor = trial.getUnitFactor(productId,unit);
+      const baseQty = sameUnit && qty === old.qty && old.baseQty != null ? Number(old.baseQty) : roundQuantity(qty / factor,product.unit);
+      if (!Number.isFinite(baseQty) || baseQty <= 0) throw new Error('订购数量过小，无法按当前库存精度换算。');
+      const stock = trial.getStock(productId), available = trial.getOrderableStock(order.storeId,productId);
+      // Archived products can be retained or reduced; they cannot be added.
+      const orderable = product.deletedAt && sameUnit ? trial.getAllocation(order.storeId,productId) : available;
+      if (!excluded && (stock !== null && baseQty > stock + trial.inventoryTolerance(productId,baseQty,stock) || orderable !== null && baseQty > orderable + trial.inventoryTolerance(productId,baseQty,orderable))) throw new Error('库存或门店额度不足，请调整订货数量。');
+      if (!excluded && stock !== null && roundQuantity(Math.max(0,stock - baseQty),product.unit) >= stock) throw new Error('订购数量过小，无法按当前库存精度换算。');
+      const line = sameUnit ? {...clone(old),qty,baseQty,perBase:factor} : {
+        productId,productName:product.name,spec:product.spec || '',category:product.category || '',qty,baseQty,unit,perBase:factor,
+        price:quote.price,taxBasis:quote.taxBasis,taxRate:quote.taxRate,quoteSource:quote.source,quoteKind:quote.kind,packedQty:0,
+      };
+      if (lineChanged) {
+        line.packedQty = 0;line.packingConfirmed = false;line.packingVersion = nextPackingVersion(productId);
+        if (old?.shortageExcluded === true) {
+          line.shortageExcluded = false;line.shortageUpdatedAt = stamp;delete line.shortageUpdatedBy;
+          line.packingIssue = {...old.packingIssue,type:'shortage',status:'resolved',resolution:'store_amended',updatedAt:stamp,resolvedAt:stamp};
+        }
+        syncPackingIssues(trialOrder,line,false,stamp);
+      }
+      items.push(line);
+      if (excluded) continue;
+      if (stock !== null) {
+        trial.state.inventory[productId] = roundQuantity(Math.max(0,stock - baseQty),product.unit);
+        product.stock = trial.state.inventory[productId];
+      }
+      const allocation = trial.getAllocation(order.storeId,productId);
+      if (allocation !== null) {
+        const remaining = roundQuantity(Math.max(0,allocation - baseQty),product.unit);
+        if (remaining >= allocation) throw new Error('订购数量过小，无法按当前库存精度换算。');
+        trial.state.storeAllocations[order.storeId][productId] = remaining;
+      }
+    }
+    if (!items.length) throw new Error('订单至少保留一项商品，整单取消请使用撤销订单。');
+    const itemsChanged = !(items.length === order.items.length && items.every(line => {
+      const old = previous.get(line.productId);
+      return old && old.qty === line.qty && (old.unit || this.getProduct(line.productId).unit) === (line.unit || this.getProduct(line.productId).unit);
+    }));
+    if (!itemsChanged && note.trim() === (order.note || '')) return order;
+    const update = {items,note:note.trim(),editVersion:expectedVersion+1,updatedAt:stamp};
+    if (itemsChanged && order.stage === 'ready') update.stage = 'packing';
+    if (itemsChanged && order.issueResolution === 'packed') { update.issueResolvedAt = null;update.issueResolution = null; }
+    this.commitStoreOrderEdit(trial,order,update,'updated',stamp);
+    return order;
+  }
+
+  commitStoreOrderEdit(trial,order,changes,action,at) {
+    const prior = {items:clone(order.items),note:order.note || '',stage:order.stage};
+    this.state.inventory = trial.state.inventory;this.state.storeAllocations = trial.state.storeAllocations;
+    for (const product of this.state.products) {
+      const next = trial.getProduct(product.id);
+      if (Object.hasOwn(next,'stock')) product.stock = next.stock;
+    }
+    order.changeHistory = [...(order.changeHistory || []),{version:order.editVersion || 0,action,at,before:prior}];
+    Object.assign(order,changes);this.save();
+  }
+
+  cancelStoreOrder(orderId, expectedVersion) {
+    const now = this.storeOrderMutationTime(), order = this.requireStoreOrderEdit(orderId,expectedVersion,now,true);
+    if (order.stage === 'cancelled') return order;
+    const trial = Object.create(KitchenModel.prototype);trial.state = clone(this.state);trial.save = () => trial.state;
+    trial.releaseStoreOrderReservations(order);
+    const stamp = new Date(now).toISOString();
+    this.commitStoreOrderEdit(trial,order,{stage:'cancelled',cancelledAt:stamp,updatedAt:stamp,editVersion:expectedVersion+1},'cancelled',stamp);
+    return order;
+  }
+
   createDispatchOrder(storeId,cart,deliveryDate,note,units,source) {
     const overrides=source?.priceOverrides??{};
     if(!overrides||typeof overrides!=='object'||Array.isArray(overrides))throw new Error('请填写有效单价，最多两位小数。');
@@ -866,6 +1026,7 @@ export class KitchenModel {
   setStage(orderId, stage) {
     const order = this.state.orders.find(item => item.id === orderId);
     if (!order) throw new Error('订单不存在。');
+    if (order.stage === 'cancelled') throw new Error('订单已撤销，不能继续配货或配送。');
     if (!STAGES.includes(stage)) throw new Error('订单状态不正确。');
     if (order.stage === stage) return order;
     if (order.stage === 'delivered') throw new Error('已送达订单不能修改。');
@@ -1026,6 +1187,7 @@ export class KitchenModel {
     if (typeof note !== 'string' || !note.trim() || note.trim().length > 1000) throw new Error('异常说明请填写有效文字，最多 1000 字。');
     const order = this.state.orders.find(item => item.id === orderId);
     if (!order) throw new Error('订单不存在。');
+    if (order.stage === 'cancelled') throw new Error('订单已撤销。');
     if (order.stage === 'delivered') throw new Error('已送达订单不能修改。');
     const value = note.trim();
     if (order.issue === value && !order.issueResolvedAt) return order;
@@ -1038,6 +1200,7 @@ export class KitchenModel {
   resolveOrderIssue(orderId) {
     const order = this.state.orders.find(item => item.id === orderId);
     if (!order) throw new Error('订单不存在。');
+    if (order.stage === 'cancelled') throw new Error('订单已撤销。');
     if (order.stage === 'delivered') throw new Error('已送达订单不能修改。');
     if (!order.issue || order.issueResolvedAt) return order;
     order.issueResolvedAt = new Date().toISOString(); order.issueResolution = 'manual';
@@ -1169,6 +1332,7 @@ export class KitchenModel {
   remindOrder(orderId) {
     const order = this.state.orders.find(item => item.id === orderId);
     if (!order) throw new Error('订单不存在。');
+    if (order.stage === 'cancelled') throw new Error('订单已撤销，无需催单。');
     if (order.stage === 'delivered') throw new Error('订单已送达，无需催单。');
     const reminder = { id: `rem-${Date.now()}-${this.state.reminders.length}`, orderId, createdAt: new Date().toISOString() };
     this.state.reminders.unshift(reminder);

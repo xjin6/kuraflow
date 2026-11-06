@@ -1,7 +1,9 @@
 import { KitchenModel } from '../shared/data.js';
+import {storeOrderExpectedQuotes} from '../features/orders/store-order-editor.js';
 
 export const isCloud = Boolean(globalThis.__KURAFLOW_SESSION__);
 export const principal = globalThis.__KURAFLOW_SESSION__?.principal || null;
+const fulfillmentArities={setStage:2,packLine:3,confirmPackLine:2,setPackLineDone:3,setPackingShortage:4,setPackingNote:4,resolvePackingIssue:2};
 
 export function imageDataBlob(data) {
   const match = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/.exec(data);
@@ -53,7 +55,7 @@ export function createCloudModel(session) {
   model.revision = session.revision;
   model.state = session.state;
   const apply = snapshot => {
-    model.reportHistoryReady = snapshot.orders.filter(order=>order.stage==='delivered').length<100;
+    model.reportHistoryReady = snapshot.orders.filter(order=>order.stage==='delivered').length<100&&snapshot.orders.filter(order=>order.stage==='cancelled').length<100;
     model.reportHistoryError = '';
     const previous = model.state || {};
     model.state = { ...snapshot, cart: previous.cart || {}, cartUnits: previous.cartUnits || {},
@@ -62,7 +64,7 @@ export function createCloudModel(session) {
     // Completed records are immutable. Keep fetched history reachable in an
     // open detail page while the next revision's reporting pages are loading.
     const orderIds=new Set(snapshot.orders.map(order=>order.id));
-    model.state.orders=[...snapshot.orders,...(previous.orders||[]).filter(order=>order.stage==='delivered'&&!orderIds.has(order.id))];
+    model.state.orders=[...snapshot.orders,...(previous.orders||[]).filter(order=>['delivered','cancelled'].includes(order.stage)&&!orderIds.has(order.id))];
     const productIds=new Set(snapshot.products.map(product=>product.id));
     model.state.products=[...snapshot.products,...(previous.products||[]).filter(product=>!productIds.has(product.id)).map(product=>({...product,catalogueHidden:true,basePrice:null,stock:0}))];
     if (!model.getStores().some(s => s.id === model.state.activeStoreId)) {
@@ -94,6 +96,7 @@ export function createCloudModel(session) {
     queue=operation;return operation;
   };
   model.command = (type, args, extra = {}) => {
+    if(Object.hasOwn(fulfillmentArities,type)&&extra.expectedOrderVersion===undefined){const order=model.state.orders.find(row=>row.id===args[0]);extra={...extra,expectedOrderVersion:order?.editVersion||0};}
     // Reuse the key on a network retry so one click cannot create two orders.
     const fingerprint = JSON.stringify({ type, args, ...extra });
     if (pending.has(fingerprint)) return pending.get(fingerprint);
@@ -126,6 +129,7 @@ export function createCloudModel(session) {
   for (const type of ['purgeManualTask','updateManualTask','reorderManualTasks','setProductCost','enableUnlimitedStock','createQuotePlan','deleteQuotePlan','restoreQuotePlan','renameQuotePlan','setQuotePlanPrice','setQuotePlanProductAvailability','setStoreQuotePlan','setQuotePlanMembers','setWarehouseStock', 'setWarehouseUnitStock', 'setStoreUnitAllocation', 'setStoreAllocation', 'setUnitQuote', 'setSaleUnits', 'setSaleUnitEquations', 'setPrice', 'deleteStore', 'setStock', 'packLine', 'confirmPackLine', 'setPackLineDone', 'setPackingShortage', 'setPackingNote', 'resolvePackingIssue', 'resolveOrderIssue', 'setStage', 'remindOrder', 'recordIssue', 'confirmDelivery', 'importProducts', 'deleteProduct', 'restoreProduct', 'addManualTask', 'setManualTaskDone', 'setManualTaskDueDate', 'deleteManualTask', 'restoreManualTask']) {
     model[type] = (...args) => model.command(type, args);
   }
+  for(const [type,arity] of Object.entries(fulfillmentArities))model[type]=(...args)=>model.command(type,args.slice(0,arity),args[arity]===undefined?{}:{expectedOrderVersion:args[arity]});
   model.getStoreAccessCode = async storeId => (await cloudRequest('/api/admin/store-code',{storeId})).accessCode;
   const uploadedImages = new Map();
   const withUploadedImage = async value => {
@@ -162,6 +166,13 @@ export function createCloudModel(session) {
     model.state.cart = {}; model.state.cartUnits = {}; model.state.cartNote = ''; model.save();
     return result;
   };
+  model.updateStoreOrder = async (orderId,changes,expectedVersion,expectedQuotes,requestId) => {
+    const order=model.state.orders.find(row=>row.id===orderId);
+    if(!order||session.principal.role!=='store'||order.storeId!==session.principal.storeId)throw new Error('无法查看该订单。');
+    const result=await model.command('updateStoreOrder',[orderId,changes,expectedVersion],{expectedQuotes:expectedQuotes??storeOrderExpectedQuotes(model,order,changes),...(requestId?{idempotencyKey:requestId}:{})});
+    if(result?.id!==orderId)throw new Error('服务器响应未完整接收，请重试。');return result;
+  };
+  model.cancelStoreOrder = async (orderId,expectedVersion,requestId) => {const result=await model.command('cancelStoreOrder',[orderId,expectedVersion],requestId?{idempotencyKey:requestId}:{});if(result?.id!==orderId)throw new Error('服务器响应未完整接收，请重试。');return result;};
   model.refresh = async () => {
     if (model.pending) return false;
     const before = model.revision;
@@ -188,7 +199,7 @@ export function createCloudModel(session) {
         if (model.revision!==revision || model.pending) return;
         orders.push(...page.orders);for(const product of page.products||[])products.set(product.id,product);cursor=page.nextCursor;
       } while(cursor!==null);
-      model.state.orders=[...model.state.orders.filter(order=>order.stage!=='delivered'),...orders];
+      model.state.orders=[...model.state.orders.filter(order=>!['delivered','cancelled'].includes(order.stage)),...orders];
       const knownProducts=new Set(model.state.products.map(product=>product.id));
       model.state.products.push(...[...products.values()].filter(product=>!knownProducts.has(product.id)));
       model.reportHistoryReady=true;

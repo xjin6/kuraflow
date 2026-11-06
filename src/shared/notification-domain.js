@@ -3,7 +3,7 @@
 const text = (value, limit = 1000) => String(value ?? '').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '').trim().slice(0, limit);
 const rows = value => Array.isArray(value) ? value : [];
 const keyed = value => new Map(rows(value).map(row => [row.id, row]));
-const stageNames = { pending: '待配货', packing: '配货中', ready: '待配送', delivering: '配送中', delivered: '已送达' };
+const stageNames = { pending: '待配货', packing: '配货中', ready: '待配送', delivering: '配送中', delivered: '已送达', cancelled: '已撤销' };
 const stageRank = { pending: 0, packing: 1, ready: 2, delivering: 3, delivered: 4 };
 
 export function packingLineDone(line) {
@@ -25,7 +25,7 @@ export function isPackingShortage(line) {
 }
 
 export function orderHasOpenIssue(order) {
-  return Boolean(order && order.stage !== 'delivered'
+  return Boolean(order && !['delivered','cancelled'].includes(order.stage)
     && ((text(order.issue) && !order.issueResolvedAt) || rows(order.items).some(isPackingShortage)));
 }
 
@@ -56,12 +56,14 @@ export function deriveNotificationEvents(beforeState, afterState, { eventKey = '
   };
   for (const order of rows(afterState.orders)) {
     const old = beforeOrders.get(order.id), storeName = text(order.storeName || stores.get(order.storeId)?.name || '门店', 120);
-    if (!old) push({ kind: 'order_submitted', title: `${storeName}提交了新订单`, body: `订单 ${order.id} · 配送日期 ${order.deliveryDate || order.date || '待确定'}`, order, createdAt: order.submittedAt });
+    if (!old && order.stage!=='cancelled') push({ kind: 'order_submitted', title: `${storeName}提交了新订单`, body: `订单 ${order.id} · 配送日期 ${order.deliveryDate || order.date || '待确定'}`, order, createdAt: order.submittedAt });
+    if(old && old.stage!=='cancelled' && order.stage==='cancelled')push({kind:'order_cancelled',title:'订单已撤销',body:`订单 ${order.id} · 配送日期 ${order.deliveryDate || order.date || '待确定'}`,order,createdAt:order.cancelledAt});
+    else if(old && order.stage!=='cancelled' && Number.isSafeInteger(order.editVersion) && order.editVersion>(old.editVersion||0))push({kind:'order_updated',title:'订单已修改',body:`订单 ${order.id} · 配送日期 ${order.deliveryDate || order.date || '待确定'}`,order,createdAt:order.updatedAt});
     if (old && old.stage !== order.stage && ['ready', 'delivering', 'delivered'].includes(order.stage)) {
       push({ kind: `order_${order.stage}`, title: `${storeName}的订单${order.stage === 'ready' ? '已完成配货' : order.stage === 'delivering' ? '已开始配送' : '已送达'}`,
         body: `订单 ${order.id}`, order, createdAt: order[`${order.stage === 'ready' ? 'ready' : order.stage === 'delivering' ? 'departed' : 'delivered'}At`] });
     }
-    if (order.stage === 'delivered') continue;
+    if (['delivered','cancelled'].includes(order.stage)) continue;
     if (text(order.issue) && !order.issueResolvedAt && (!old || old.issueResolvedAt || text(old.issue) !== text(order.issue))) {
       push({ kind: 'order_issue', title: `${storeName}的订单记录了异常`, body: order.issue, order, createdAt: order.issueReportedAt });
     }
@@ -79,7 +81,7 @@ export function deriveNotificationEvents(beforeState, afterState, { eventKey = '
   for (const reminder of rows(afterState.reminders)) {
     if (reminders.has(reminder.id)) continue;
     const order = rows(afterState.orders).find(row => row.id === reminder.orderId);
-    if (!order) continue;
+    if (!order || order.stage==='cancelled') continue;
     const storeName = text(order.storeName || stores.get(order.storeId)?.name || '门店', 120);
     // Several reminders can be saved by an import/command; their IDs distinguish them.
     push({ kind: 'store_reminder', title: `${storeName}催办了订单`, body: `订单 ${order.id}`, order, createdAt: reminder.createdAt });
@@ -106,6 +108,7 @@ export function notificationCurrentStatus(event, state) {
   }
   const order = rows(state?.orders).find(row => row.id === event.orderId || row.id === event.targetId);
   if (!order) return { label: '已归档', resolved: true };
+  if(order.stage==='cancelled')return {label:'已撤销',resolved:true};
   if (event.kind === 'packing_shortage') {
     const line = rows(order.items).find(row => row.productId === event.productId);
     return order.stage !== 'delivered' && isPackingShortage(line)
@@ -113,6 +116,6 @@ export function notificationCurrentStatus(event, state) {
   }
   if (event.kind === 'order_issue') return order.stage !== 'delivered' && text(order.issue) && !order.issueResolvedAt
     ? { label: '异常待处理', resolved: false } : { label: '异常已处理', resolved: true };
-  const completedRank = { order_submitted: 2, order_ready: 3, order_delivering: 4, order_delivered: 4, store_reminder: 4 }[event.kind] ?? 4;
+  const completedRank = { order_submitted: 2, order_updated: 2, order_ready: 3, order_delivering: 4, order_delivered: 4, store_reminder: 4 }[event.kind] ?? 4;
   return { label: stageNames[order.stage] || '状态待确认', resolved: (stageRank[order.stage] ?? -1) >= completedRank };
 }

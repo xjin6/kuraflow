@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {earliestStoreDeliveryDate} from '../../src/shared/store-order-policy.js';
 import {test,before,after} from 'node:test';
 import {readFile,readdir} from 'node:fs/promises';
 import {Miniflare,convertV4MiniflareOptions} from 'miniflare';
@@ -25,7 +26,7 @@ test('quote plans follow current prices for new orders, preserve independent/his
  await h.command('setStoreQuotePlan',['s1',plan.id,0]);
  const snapshot=await getState(db,h.store);assert.equal(snapshot.state.prices.s1.p1,120);assert.equal(snapshot.state.unitQuotes.s1.p1.箱.price,1150);
  assert.equal(snapshot.state.products[0].costPrice,undefined);assert.equal(snapshot.state.quotePlans,undefined);assert.equal(snapshot.state.stores[0].quotePlanId,undefined);assert.doesNotMatch(JSON.stringify(snapshot.state),/内部标准方案/);
- const first=(await h.command('submitOrder',['s1',{p1:1},tokyoToday(),''],h.store)).result;
+ const first=(await h.command('submitOrder',['s1',{p1:1},earliestStoreDeliveryDate(),''],h.store)).result;
  const version=(await h.read()).quotePlans[0].version;await h.command('setQuotePlanPrice',[plan.id,'p1','袋',{price:150,taxBasis:'unspecified'},version]);
  assert.equal((await h.read()).orders.find(o=>o.id===first.id).items[0].price,120);assert.equal((await getState(db,h.store)).state.prices.s1.p1,150);
  await assert.rejects(h.command('setUnitQuote',['s1','p1','袋',5,'unspecified',null]),/报价方案/);
@@ -45,12 +46,12 @@ test('plan membership and price versions reject stale concurrent changes; store 
 test('plan product availability is durable, preserves quotes and history, and blocks new orders until restored',async()=>{
  const h=await fixture(),plan=(await h.command('createQuotePlan',['可用性方案'])).result;
  await h.command('setQuotePlanPrice',[plan.id,'p1','袋',{price:120,taxBasis:'exclusive',taxRate:0},1]);await h.command('setStoreQuotePlan',['s1',plan.id,0]);
- const first=(await h.command('submitOrder',['s1',{p1:1},tokyoToday(),''],h.store)).result;
+ const first=(await h.command('submitOrder',['s1',{p1:1},earliestStoreDeliveryDate(),''],h.store)).result;
  const before=await h.read(),savedPlan=before.quotePlans.find(p=>p.id===plan.id),savedQuotes=structuredClone(savedPlan.quotes);
  const command={type:'setQuotePlanProductAvailability',args:[plan.id,'p1',false,savedPlan.version],idempotencyKey:crypto.randomUUID()};
  await executeCommand(db,h.principal,command);const stopped=await h.read();assert.equal(stopped.quotePlans[0].productAvailability.p1,false);assert.deepEqual(stopped.quotePlans[0].quotes,savedQuotes);assert.deepEqual(stopped.inventory,before.inventory);assert.deepEqual(stopped.orders,before.orders);
  assert.equal((await getState(db,h.store)).state.products.some(p=>p.id==='p1'&&!p.catalogueHidden),false);
- await assert.rejects(h.command('submitOrder',['s1',{p1:1},tokyoToday(),''],h.store),/不可用/);
+ await assert.rejects(h.command('submitOrder',['s1',{p1:1},earliestStoreDeliveryDate(),''],h.store),/不可用/);
  assert.equal((await executeCommand(db,h.principal,command)).replayed,true);assert.deepEqual(await h.read(),stopped);
  await assert.rejects(h.command('setQuotePlanProductAvailability',[plan.id,'p1',true,savedPlan.version]),{status:409});
  await h.command('setQuotePlanProductAvailability',[plan.id,'p1',true,stopped.quotePlans[0].version]);const restored=await h.read();assert.deepEqual(restored.quotePlans[0].quotes,savedQuotes);assert.deepEqual(restored.inventory,before.inventory);assert.equal(restored.orders.find(o=>o.id===first.id).items[0].price,120);
@@ -76,7 +77,7 @@ test('saved KG-only quotes become orderable boxes without rewriting data, with p
  assert.equal(projected.unitQuotes.s1[p.id].箱.source,null);assert.equal(projected.quotePlans,undefined);assert.equal(projected.products.find(x=>x.id===p.id).costPrice,undefined);
  assert.equal((await getState(db,{...h.store,storeId:'s2'})).state.products.some(x=>x.id===p.id),false);
  assert.deepEqual(await h.read(),before,'reading computed prices must not persist new prices or mutate existing records');
- const args=['s1',{[p.id]:1},tokyoToday(),'',{[p.id]:'箱'}];
+ const args=['s1',{[p.id]:1},earliestStoreDeliveryDate(),'',{[p.id]:'箱'}];
  const order=(await h.command('submitOrder',args,h.store)).result;
  assert.equal(order.items[0].price,3000);assert.equal(order.items[0].baseQty,1);assert.equal(order.items[0].taxRate,.08);
  const expectedQuotes={[p.id]:{price:3000,unit:'箱',perBase:1,taxBasis:'exclusive',taxRate:.08}};
@@ -92,8 +93,8 @@ test('saved KG-only quotes become orderable boxes without rewriting data, with p
 test('unlimited inventory is explicit, survives ordering, respects store allocation and requires a valid new physical count',async()=>{
  const h=await fixture();await h.command('setStoreAllocation',['s1','p1',3]);await h.command('enableUnlimitedStock',['p1']);
  const one=await getState(db,h.store),two=await getState(db,{...h.store,storeId:'s2'});assert.equal(one.state.inventory.p1,3);assert.equal(one.state.products[0].stockUnlimited,false);assert.equal(two.state.inventory.p1,null);assert.equal(two.state.products[0].stockUnlimited,true);
- await assert.rejects(h.command('submitOrder',['s1',{p1:4},tokyoToday(),''],h.store),/库存/);
- await h.command('submitOrder',['s2',{p1:100},tokyoToday(),''],{...h.store,storeId:'s2'});assert.equal((await h.read()).inventory.p1,20);assert.equal((await h.read()).products[0].stockUnlimited,true);
+ await assert.rejects(h.command('submitOrder',['s1',{p1:4},earliestStoreDeliveryDate(),''],h.store),/库存/);
+ await h.command('submitOrder',['s2',{p1:100},earliestStoreDeliveryDate(),''],{...h.store,storeId:'s2'});assert.equal((await h.read()).inventory.p1,20);assert.equal((await h.read()).products[0].stockUnlimited,true);
  await assert.rejects(h.command('setWarehouseUnitStock',['p1','袋',1]),/不能少于/);assert.equal((await h.read()).products[0].stockUnlimited,true);
  for(const value of [null,'','  '])await assert.rejects(h.command('setWarehouseUnitStock',['p1','袋',value]),/当前盘点总量/);
  await assert.rejects(h.command('setStock',['p1',null]),/当前盘点总量/);assert.equal((await h.read()).products[0].stockUnlimited,true);
@@ -113,10 +114,10 @@ test('source quote units package and 500g persist through quotes, store projecti
  assert.equal(projected.unitQuotes.s1[weight.id]['500g'].price,2160);
  assert.equal(projected.prices.s1[weight.id],4320);
  assert.equal(projected.unitQuotes.s1[pack.id]['包'].price,260);
- const order=(await h.command('submitOrder',['s1',{[weight.id]:3,[pack.id]:2},tokyoToday(),'',{[weight.id]:'500g',[pack.id]:'包'}],h.store)).result;
+ const order=(await h.command('submitOrder',['s1',{[weight.id]:3,[pack.id]:2},earliestStoreDeliveryDate(),'',{[weight.id]:'500g',[pack.id]:'包'}],h.store)).result;
  assert.equal(order.items[0].unit,'500g');assert.equal(order.items[0].baseQty,1.5);assert.equal(order.items[0].price,2160);
  const state=await h.read();assert.equal(state.inventory[weight.id],3.5);assert.equal(state.inventory[pack.id],8);
- for(const [product,unit] of [[weight,'500g'],[pack,'包']])await assert.rejects(h.command('submitOrder',['s1',{[product.id]:.5},tokyoToday(),'',{[product.id]:unit}],h.store),/整数/);
+ for(const [product,unit] of [[weight,'500g'],[pack,'包']])await assert.rejects(h.command('submitOrder',['s1',{[product.id]:.5},earliestStoreDeliveryDate(),'',{[product.id]:unit}],h.store),/整数/);
  await assert.rejects(h.command('setSaleUnitEquations',[weight.id,[{fromQty:1,fromUnit:'KG',toQty:1,toUnit:'500g'}]]),/2 × 500g/);
  assert.equal((await h.read()).products.find(p=>p.id===weight.id).saleUnits.find(u=>u.unit==='500g').perBase,2);
 });
