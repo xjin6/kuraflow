@@ -14,7 +14,7 @@ function fixture(t,description=''){
  w.requestAnimationFrame=cb=>{frames.set(++id,cb);return id;};w.cancelAnimationFrame=key=>frames.delete(key);
  Object.defineProperty(w,'scrollY',{value:1500,writable:true});w.scrollTo=options=>{scrolls.push(options);w.scrollY=options.top;};
  const rect=(top,height,width=388)=>({top,bottom:top+height,left:16,right:16+width,width,height,x:16,y:top});
- w.HTMLElement.prototype.getBoundingClientRect=function(){if(this.matches('.topbar'))return rect(0,52);if(this.matches('.ordering-filterbar'))return rect(52,100);if(this.matches('.quick-order-table,.product-grid'))return rect(350-w.scrollY,800);if(this.matches('.ui-select-trigger'))return rect(200,28,52);return rect(0,0);};
+ w.HTMLElement.prototype.getBoundingClientRect=function(){if(this.matches('.topbar'))return rect(0,52);if(this.matches('.ordering-filterbar'))return rect(52,100);if(this.matches('.quick-order-table'))return rect(350-w.scrollY,800);if(this.matches('.ui-select-trigger'))return rect(200,28,52);return rect(0,0);};
  w.eval(bundle);
  const model=Object.assign(Object.create(w.Ordering.KitchenModel.prototype),{state:{products:[{id:'p1',name:'商品甲',category:'冷冻品',unit:'KG',spec:'15KG/箱',image:'/api/images/test',description,saleUnits:[{unit:'KG',perBase:1},{unit:'箱',perBase:1/15}]},{id:'p2',name:'商品乙',category:'常温品',unit:'袋',spec:'袋'}],stores:[{id:'s1',name:'门店'}],prices:{s1:{p1:100,p2:50}},quoteMeta:{},unitQuotes:{},inventory:{},storeAllocations:{},orders:[],cart:{},cartUnits:{},activeStoreId:'s1'}});
  const ui={role:'client',page:'products',category:'全部商品',query:''};
@@ -39,12 +39,12 @@ test('rapid category changes use the final selection, and a pending scroll canno
  d.querySelector('[data-category="冷冻品"]').click();d.querySelector('[data-category="常温品"]').click();flush();assert.equal(scrolls.length,1);
  d.querySelector('[data-category="全部商品"]').click();ui.page='my-orders';flush();assert.equal(scrolls.length,1);
 });
-test('image and table product photos open shared large-image details with escaped optional description',t=>{
- const {d,ui,ctx}=fixture(t,'冷藏保存\n<b>原文</b>');
+test('table product photos and names open shared large-image details with escaped optional description',t=>{
+ const {d}=fixture(t,'冷藏保存\n<b>原文</b>');
  d.querySelector('.quick-product-photo').click();
  assert.ok(d.querySelector('.client-product-details .product-detail-image'));
  assert.equal(d.querySelector('.product-detail-description').textContent,'冷藏保存\n<b>原文</b>');assert.equal(d.querySelector('.product-detail-description b'),null);
- ui.productView='cards';ctx.render();d.querySelector('.product-image-button').click();assert.ok(d.querySelector('.client-product-details'));
+ d.querySelector('.quick-name').click();assert.ok(d.querySelector('.client-product-details'));
 });
 test('a product without a description adds no empty description section',t=>{
  const {d}=fixture(t);d.querySelector('.quick-product-photo').click();assert.equal(d.querySelector('.product-detail-description'),null);

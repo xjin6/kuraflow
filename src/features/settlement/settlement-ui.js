@@ -1,4 +1,4 @@
-import {createFileDelivery,pdfFile} from '../../ui/file-delivery.js';
+import {createFileDelivery,pdfFile,openPDFFile} from '../../ui/file-delivery.js';
 import {openPDFPrintWindow} from '../../ui/pdf-print.js';
 import {t, tx, ta, setI18nText} from "../../i18n/index.js";
 import { orderMonth, orderSettlement, settlementOrders, settlementSummary, monthlySettlement } from '../../shared/settlement-data.js';
@@ -54,10 +54,10 @@ export function createSettlementUI(ctx) {
   }
   async function exportPDF(id, el) {
     const record=recordFor(id);
-    return exportRecords(documentRecords(record,documentTemplate(record.order.entrySource?.documentTemplate)),el);
+    return exportRecords(documentRecords(record,documentTemplate(record.order.entrySource?.documentTemplate)),el,{open:true});
   }
   const pdfFilename=(record,label='')=>`${record.store.name}_${record.order.deliveryDate}_${record.id}${label?'_'+label:''}_纳品书.pdf`;
-  async function exportRecord(record,el,filename='') {
+  async function exportRecord(record,el,filename='',{open=true}={}) {
     if(ui.role==='client'&&record.store.id!==activeStore().id)throw new Error('无法查看该订单。');
     record={...record,issuer:{...issuer(),...record.issuer}};
     const original=el.innerHTML;
@@ -67,19 +67,19 @@ export function createSettlementUI(ctx) {
       if(ctx.getDocumentProfile)record.issuer=(await ctx.getDocumentProfile()).issuer;
       const bytes=await createOrderPDF(record);
       const file=pdfFile(filename||pdfFilename(record),bytes);
+      if(open){(ctx.openPDFFile||openPDFFile)(file);return;}
       if(delivery.present([file]))return;
       ctx.download(file.name,bytes,'application/pdf');
       ctx.toast('PDF 已导出。');
     } finally { if(el.isConnected){el.disabled=false;el.innerHTML=original;} }
   }
-  async function exportRecords(entries,el) {
+  async function exportRecords(entries,el,{open=false}={}) {
     if(!Array.isArray(entries)||!entries.length||entries.length>2)throw new Error('无法查看该订单。');
     if(ui.role==='client'&&entries.some(({record})=>record.store.id!==activeStore().id))throw new Error('无法查看该订单。');
-    if(entries.length===1){const {record,kind,label}=entries[0];return exportRecord(record,el,pdfFilename(record,kind==='general'?'':t(label)));}
+    if(entries.length===1){const {record,kind,label}=entries[0];return exportRecord(record,el,pdfFilename(record,kind==='general'?'':t(label)),{open});}
     const original=el.innerHTML;el.disabled=true;setI18nText(el,()=>t('生成中…'),'textContent');
     try {
       const {createOrderPDF}=await import('./order-pdf.js');
-      const {zipSync}=await import('../../../public/vendor/zip-engine.js');
       const profile=ctx.getDocumentProfile?(await ctx.getDocumentProfile()).issuer:null,files=Object.create(null);
       // Build both documents before starting a single download. Mobile browsers
       // may block a second automatic download; partial generation downloads none.
@@ -88,7 +88,16 @@ export function createSettlementUI(ctx) {
         files[pdfFilename(value,t(label)).replace(/[\\/:*?"<>|]/g,'_')]=await createOrderPDF(value);
       }
       const record=entries[0].record,filename=`${record.store.name}_${record.order.deliveryDate}_${record.id}_纳品书.zip`.replace(/[\\/:*?"<>|]/g,'_');
-      const pdfs=Object.entries(files).map(([name,bytes])=>pdfFile(name,bytes)),zip=zipSync(files,{level:0});
+      const pdfs=Object.entries(files).map(([name,bytes])=>pdfFile(name,bytes));
+      if(open){
+        // Split templates remain separate generated notes, opened together as
+        // consecutive PDF pages without changing their amounts or rounding.
+        const {PDFDocument}=await import('../../../public/vendor/pdf-engine.js');
+        const combined=await PDFDocument.create();
+        for(const file of pdfs){const source=await PDFDocument.load(new Uint8Array(await file.arrayBuffer()));for(const page of await combined.copyPages(source,source.getPageIndices()))combined.addPage(page);}
+        (ctx.openPDFFile||openPDFFile)(pdfFile(pdfFilename(record),await combined.save()));return;
+      }
+      const {zipSync}=await import('../../../public/vendor/zip-engine.js'),zip=zipSync(files,{level:0});
       if(delivery.present(pdfs,new File([zip],filename,{type:'application/zip'})))return;
       ctx.download(filename,zip,'application/zip');ctx.toast('纳品书已导出。');
     }finally{if(el.isConnected){el.disabled=false;el.innerHTML=original;}}

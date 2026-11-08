@@ -39,7 +39,7 @@ export function createBusinessUI(ctx) {
       const filters = document.querySelector('.ordering-filterbar');
       if (!filters) return;
       const sticky = getComputedStyle(filters).position === 'sticky';
-      const list = document.querySelector('.quick-order-table, .client-product-list .product-grid');
+      const list = document.querySelector('.quick-order-table');
       const anchor = sticky && list ? list : filters;
       const headerHeight = document.querySelector('.topbar')?.getBoundingClientRect().height || 0;
       const offset = headerHeight + (sticky && list ? filters.getBoundingClientRect().height : 0) + 8;
@@ -91,10 +91,10 @@ export function createBusinessUI(ctx) {
     container.querySelector(editing ? '[name=price]' : '[name=quoteUnit]').focus();
   }
   function clientProductsPage() {
-    const store = activeStore(), list = filtered(), view = ui.productView || 'table';
+    const store = activeStore(), list = filtered();
     return titleHeading(tx("我要订货"), '按原订货单品类排列，箱、袋、个与 KG 分开计价。', clientStoreSelect(), '每度商事 / RESTAURANT ORDERING') +
       `<div class="client-banner">${clientStoreHeader(store)}</div>
-      <div class="client-order-layout ${view === 'table' ? 'ordering-table-mode' : ''}"><div class="client-product-list"><div class="ordering-filterbar"><div class="ordering-toolbar"><label class="search-box">${icon('search')}<input id="product-search" ${ta("aria-label", "搜索商品")} value="${esc(ui.query)}" ${ta("placeholder", "搜索品名、规格或编号")}></label><div class="view-switch"><button class="${view === 'table' ? 'active' : ''}" data-action="product-view" data-view="table">${tx("{0} 货单", [icon('clipboard')])}</button><button class="${view === 'cards' ? 'active' : ''}" data-action="product-view" data-view="cards">${tx("{0} 图片", [icon('grid')])}</button></div></div>${chips()}</div>${(view === 'table' ? quickOrderTable(list, store) : productCards(list, store))}</div>${cartPanel()}</div>${mobileCartBar()}`;
+      <div class="client-order-layout ordering-table-mode"><div class="client-product-list"><div class="ordering-filterbar"><div class="ordering-toolbar"><label class="search-box">${icon('search')}<input id="product-search" ${ta("aria-label", "搜索商品")} value="${esc(ui.query)}" ${ta("placeholder", "搜索品名、规格或编号")}></label></div>${chips()}</div>${quickOrderTable(list, store)}</div>${cartPanel()}</div>${mobileCartBar()}`;
   }
   function quickOrderTable(list, store) {
     if (!list.length) return emptyState(tx("没有匹配的商品"), tx("请换一个关键词或分类。"), 'search');
@@ -103,13 +103,6 @@ export function createBusinessUI(ctx) {
       const q = quote(p, store.id), qty = model.state.cart[p.id] || 0;
       return `<tr class="quick-order-row"><td class="muted-copy">${String(i + 1).padStart(2, '0')}</td><td><div class="quick-product">${(p.image ? `<button type="button" class="quick-product-photo product-image-button" data-action="price-info" data-id="${esc(p.id)}" aria-haspopup="dialog" ${ta("aria-label", "查看{0}的商品详情", [esc(p.name)])}><img src="${esc(p.image)}" alt="" loading="lazy"></button>` : `<span class="quick-product-symbol">${icon('box')}</span>`)}<div>${productName(p, 'quick-name')}<span class="quick-spec">${esc(p.spec)}</span></div></div></td><td class="quick-unit">${unitSelector(p)}</td><td class="quick-price">${(q.price === null ? `<span class="quote-unavailable">${tx("待报价")}</span>` : `<strong>${money(q.price)}</strong><span class="tax-label">${taxLabel(q)}</span>`)}</td><td>${(q.price === null ? `<button class="text-button" data-action="price-info" data-id="${esc(p.id)}">${tx("查看待确认项")}</button>` : qtyControl(p.id, qty, model.getUnitOrderableStock(store.id,p.id,model.getCartUnit(p.id))))}</td><td class="quick-amount" data-line-amount="${p.id}">${(qty > 0 ? amount(p, qty, store.id) : '—')}</td></tr>`;
     }).join('')}`).join('')}</tbody></table></section>`;
-  }
-  function productCards(list, store) {
-    const visible = list.slice().sort((a, b) => Number(quote(a, store.id).price === null) - Number(quote(b, store.id).price === null)).slice(0, ui.productLimit || 24);
-    return `<div class="product-grid">${visible.map(p => {
-      const q = store ? quote(p, store.id) : { kind: '尚待报价' };
-      return `<article class="product-card"><button type="button" class="product-art product-image-button ${p.image ? 'product-photo' : 'art-cream'}" data-action="price-info" data-id="${esc(p.id)}" aria-haspopup="dialog" ${ta("aria-label", "查看{0}的商品详情", [esc(p.name)])}>${(p.image ? `<img src="${esc(p.image)}" alt="${esc(p.name)}" loading="lazy">` : `<span class="product-emoji">${icon('box')}</span>`)}<span class="product-category">${tx(p.category)}</span></button><div class="product-card-content">${productName(p, 'product-name')}<p class="product-spec">${esc(p.spec)} </p>${unitSelector(p)}<span class="tax-label">${taxLabel(q)}</span><div class="product-bottom"><div class="price">${money(q.price)}<small>${(q.price === null ? '' : '/ ' + esc(model.getCartUnit(p.id)))}</small></div>${(q.price === null ? '' : qtyControl(p.id, model.state.cart[p.id] || 0, model.getUnitOrderableStock(store.id,p.id,model.getCartUnit(p.id))))}</div></div></article>`;
-    }).join('')}</div>${(visible.length < list.length ? `<div class="show-more">${button('加载更多商品（' + visible.length + ' / ' + list.length + '）', 'more-products', 'secondary')}</div>` : '')}`;
   }
   function inventoryDisplay(p, value, kind, storeId) {
     const equivalents = kind === 'warehouse' && value !== null ? model.getSaleUnits(p.id).filter(u => u.unit !== p.unit).map(u => `<span class="inventory-equivalent">${stockQuantityText(model.getWarehouseUnitStock(p.id, u.unit), esc(u.unit))}</span>`).join(' / ') : '';
@@ -359,8 +352,6 @@ export function createBusinessUI(ctx) {
     if (action === 'catalogue-layer') { if (ui.role !== 'admin') throw new Error('仅管理员可访问。'); ctx.nav(el.dataset.layer === 'store' ? 'stores' : 'catalogue', el.dataset.layer === 'store' ? 'quotes' : 'inventory'); return true; }
     if (action === 'toggle-store-info') { ui.clientStoreExpanded = !ui.clientStoreExpanded; el.setAttribute('aria-expanded',String(ui.clientStoreExpanded)); el.closest('.client-store')?.classList.toggle('is-expanded',ui.clientStoreExpanded); return true; }
     if (action === 'category' && ui.role === 'client' && ui.page === 'products') { showCategory(el.dataset.category); return true; }
-    if (action === 'product-view') { ui.productView = el.dataset.view; ctx.render(); return true; }
-    if (action === 'more-products') { ui.productLimit = (ui.productLimit || 24) + 24; ctx.render(); return true; }
     if (action === 'price-info') { priceInfo(el.dataset.id); return true; }
     if (action === 'document-detail') { openDocument(el.dataset.id); return true; }
     if (action === 'cost-source') { if (ui.role !== 'admin') throw new Error('采购成本仅供管理员查看。'); ui.costSource = el.dataset.source; ui.query = ''; ctx.render(); return true; }

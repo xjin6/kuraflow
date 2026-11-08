@@ -10,6 +10,16 @@ export function downloadFile(name,contents,type='text/csv;charset=utf-8') {
   setTimeout(()=>URL.revokeObjectURL(url),15*60*1000);
 }
 
+// Navigate this tab to the completed PDF. Unlike a new popup, this remains
+// reliable after asynchronous font/profile loading on iOS; Back returns to orders.
+export function openPDFFile(file) {
+  if(file?.type!=='application/pdf'||!file.size)throw new Error('PDF 文件不完整，请重新生成。');
+  const url=URL.createObjectURL(file),link=document.createElement('a');
+  link.href=url;link.target='_self';
+  document.body.append(link);link.click();link.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),15*60*1000);
+}
+
 export function pdfFile(name,bytes) {
   const data=bytes instanceof Uint8Array?bytes:new Uint8Array(bytes);
   if(data.length<100||new TextDecoder().decode(data.subarray(0,5))!=='%PDF-'||!new TextDecoder().decode(data.subarray(-1024)).includes('%%EOF'))throw new Error('PDF 文件不完整，请重新生成。');

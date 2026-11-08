@@ -38,3 +38,11 @@ test('individual PDF sharing sends exactly the selected file',async t=>{
  const h=await fixture(t),other=pdfFile('饮品.pdf',h.bytes);h.api.present([h.file,other],new File(['zip'],'files.zip'));
  await h.api.handleAction('file-delivery-share-one',h.w.document.querySelector('[data-action="file-delivery-share-one"][data-file-index="1"]'));assert.equal(h.calls[0].files.length,1);assert.strictEqual(h.calls[0].files[0],other);
 });
+
+
+test('direct PDF opening navigates the current tab without a download or intermediate dialog',async t=>{
+ const h=await fixture(t),timers=[],revoked=[];h.w.URL.createObjectURL=()=> 'blob:direct-pdf';h.w.URL.revokeObjectURL=url=>revoked.push(url);h.w.setTimeout=(callback,ms)=>timers.push({callback,ms});let clicked=false;
+ h.w.HTMLAnchorElement.prototype.click=function(){assert.equal(this.isConnected,true);assert.equal(this.href,'blob:direct-pdf');assert.equal(this.target,'_self');assert.equal(this.hasAttribute('download'),false);clicked=true;};
+ h.w.Files.openPDFFile(h.file);assert.equal(clicked,true);assert.equal(h.w.document.querySelector('#overlay').textContent,'');assert.equal(h.calls.length,0);assert.equal(revoked.length,0);assert.ok(timers[0].ms>=15*60*1000);
+ assert.throws(()=>h.w.Files.openPDFFile(new File([], 'empty.pdf',{type:'application/pdf'})),/不完整/);
+});

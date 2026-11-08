@@ -565,9 +565,6 @@ body { font-family:var(--font-ui); background:var(--bg); }
 .client-store > .store-avatar { background:#eef4f8; border-color:#dce7ee; color:#7897aa; }
 .ordering-toolbar .search-box { border-color:var(--ui-border); }
 .ordering-toolbar .search-box input::placeholder { color:var(--ui-muted); }
-.ordering-toolbar .view-switch { background:var(--ui-subtle); border-color:var(--ui-border); }
-.ordering-toolbar .view-switch > button { color:var(--ui-muted); }
-.ordering-toolbar .view-switch > button.active { color:var(--ui-accent); background:var(--ui-surface); box-shadow:0 1px 3px rgba(30,57,78,.08); }
 .quick-order-table { border-color:var(--ui-border); scrollbar-color:#b5c7d4 transparent; }
 .quick-order-table th { color:var(--ui-muted); background:var(--ui-subtle); }
 .quick-order-table td { color:var(--ui-text); }
