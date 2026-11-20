@@ -5,6 +5,13 @@ export const DOCUMENT_TEMPLATES = Object.freeze([
 ]);
 export const isDocumentTemplate = value => DOCUMENT_TEMPLATES.some(template=>template.id===value);
 export const documentTemplate = value => isDocumentTemplate(value)?value:'general';
+export const orderDocumentTemplate = order => documentTemplate(order?.documentTemplate??order?.entrySource?.documentTemplate);
+export const CURRENT_DOCUMENT_ROUNDING_POLICY = 'jpy-document-half-up-v1';
+export const LEGACY_DOCUMENT_ROUNDING_POLICY = 'legacy-exact-v1';
+// Missing/unknown markers are historical. Viewing a PDF must never opt an old
+// order into a new financial policy, nor infer issuance from a date or issuer.
+export const orderDocumentRoundingPolicy = order => order?.documentRoundingPolicy === CURRENT_DOCUMENT_ROUNDING_POLICY
+  ? CURRENT_DOCUMENT_ROUNDING_POLICY : LEGACY_DOCUMENT_ROUNDING_POLICY;
 
 const round=value=>Math.round((Number(value)+Number.EPSILON)*100)/100;
 

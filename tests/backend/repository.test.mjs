@@ -648,18 +648,18 @@ test('whole-line shortage releases reservation once, preserves source, blocks st
  const result=await executeCommand(db,admin,mark),line=result.result.items[0];assert.equal(line.shortageExcluded,true);assert.equal(line.qty,2);assert.equal(line.price,1500);assert.equal(line.packedQty,0);assert.equal(line.shortageUpdatedBy,admin.userId);assert.equal(result.state.inventory[pid],10);
  await executeCommand(db,admin,mark);assert.equal((await getState(db,admin)).state.inventory[pid],10);
  const publicLine=(await getState(db,store)).state.orders[0].items[0];assert.equal(publicLine.shortageExcluded,true);assert.equal(publicLine.shortageUpdatedBy,undefined);
- await assert.rejects(executeCommand(db,admin,command('setPackLineDone',[order.id,pid,true])),/先恢复/);
+ await assert.rejects(executeCommand(db,admin,command('setPackLineDone',[order.id,pid,true],{expectedOrderVersion:1})),/先恢复/);
  await assert.rejects(executeCommand(db,admin,command('setPackingShortage',[order.id,pid,false,0])),{status:409});
- const restored=await executeCommand(db,admin,command('setPackingShortage',[order.id,pid,false,1]));assert.equal(restored.state.inventory[pid],8);assert.equal(restored.result.items[0].shortageExcluded,false);assert.equal(restored.result.items[0].packingConfirmed,false);
+ const restored=await executeCommand(db,admin,command('setPackingShortage',[order.id,pid,false,1],{expectedOrderVersion:1}));assert.equal(restored.state.inventory[pid],8);assert.equal(restored.result.items[0].shortageExcluded,false);assert.equal(restored.result.items[0].packingConfirmed,false);
 });
 test('stale shortage cannot override a completed check and all-shortage order cannot enter delivery',async()=>{
  const {admin,store,pid}=await setup('shortage-concurrency'),{result:order}=await executeCommand(db,store,command('submitOrder',[store.storeId,{[pid]:2},earliestStoreDeliveryDate()]));
  await executeCommand(db,admin,command('setPackLineDone',[order.id,pid,true]));
  await assert.rejects(executeCommand(db,admin,command('setPackingShortage',[order.id,pid,true,0])),{status:409});
  await executeCommand(db,admin,command('setPackingShortage',[order.id,pid,true,1]));
- await assert.rejects(executeCommand(db,admin,command('setStage',[order.id,'ready'])),/未配齐/);
+ await assert.rejects(executeCommand(db,admin,command('setStage',[order.id,'ready'],{expectedOrderVersion:1})),/未配齐/);
  await executeCommand(db,admin,command('setStock',[pid,0]));
- await assert.rejects(executeCommand(db,admin,command('setPackingShortage',[order.id,pid,false,2])),/库存或门店额度不足/);
+ await assert.rejects(executeCommand(db,admin,command('setPackingShortage',[order.id,pid,false,2],{expectedOrderVersion:1})),/库存或门店额度不足/);
  assert.equal((await getState(db,admin)).state.orders[0].items[0].shortageExcluded,true);
 });
 
@@ -680,4 +680,28 @@ test('price-plan deletion preserves quotes and history, requires no active membe
  await assert.rejects(executeCommand(db,admin,command('setStoreQuotePlan',[store.storeId,plan.id,2])),/不存在/);
  await assert.rejects(executeCommand(db,admin,command('restoreQuotePlan',[plan.id,current.version])),{status:409});
  await executeCommand(db,admin,command('restoreQuotePlan',[plan.id,archived.version]));state=(await getState(db,admin)).state;assert.equal(state.quotePlans.find(p=>p.id===plan.id).deletedAt,null);assert.deepEqual(state.quotePlans.find(p=>p.id===plan.id).quotes,original);assert.equal(state.stores.find(s=>s.id===store.storeId).quotePlanId,null);
+});
+
+test('partial quantity restoration rejects stale physical packing confirmation and only releases the missing share',async()=>{
+ const {admin,store,pid}=await setup('partial-packing-race');const {result:o}=await executeCommand(db,store,command('submitOrder',[store.storeId,{[pid]:6},tokyoToday()]));
+ const shortage=await executeCommand(db,admin,command('setPackingShortfall',[o.id,pid,2,0],{expectedOrderVersion:0}));assert.equal(shortage.result.editVersion,1);assert.equal(shortage.result.items[0].qty,6);assert.equal(shortage.state.inventory[pid],6);
+ const restored=await executeCommand(db,admin,command('setPackingShortfall',[o.id,pid,0,1],{expectedOrderVersion:1}));assert.equal(restored.result.editVersion,2);assert.equal(restored.state.inventory[pid],4);
+ await assert.rejects(executeCommand(db,admin,command('setPackLineDone',[o.id,pid,true],{expectedOrderVersion:1})),{status:409});assert.equal((await getState(db,admin)).state.orders[0].items[0].packingConfirmed,false);
+});
+test('new issuer snapshots and store history expose only public issuance fields with template and historical category',async()=>{
+ const {admin,store,pid}=await setup('issuer-snapshot-safe');const tenant=await db.prepare('SELECT core_json FROM tenants WHERE id=?').bind(admin.tenantId).first(),core=JSON.parse(tenant.core_json);core.settings={...core.settings,issuer:{bank:'PRIVATE-BANK'},issuerVersion:3,companyName:'测试发行方'};await db.prepare('UPDATE tenants SET core_json=? WHERE id=?').bind(JSON.stringify(core),admin.tenantId).run();
+ const {result:order}=await executeCommand(db,store,command('submitOrder',[store.storeId,{[pid]:1},tokyoToday()]));assert.equal(order.documentIssuer.issuer.name,'测试发行方');assert.equal(order.documentIssuer.version,3);assert.equal(order.documentIssuer.issuer.bank,undefined);assert.equal(order.documentTemplate,'general');assert.equal(order.items[0].category,'冷冻品');assert.doesNotMatch(JSON.stringify(order),/PRIVATE-BANK/);
+});
+
+test('new-order rounding policy is server-owned and historical reads or note edits never upgrade old orders',async()=>{
+ const {admin,store,pid}=await setup('rounding-policy-safe');
+ const legacy={id:'LEGACY-EXACT',storeId:store.storeId,date:tokyoToday(),deliveryDate:tokyoToday(),submittedAt:new Date().toISOString(),stage:'pending',items:[{productId:pid,productName:'Synthetic legacy',category:'冷冻品',qty:1,unit:'箱',baseQty:1,perBase:1,price:100.5,taxBasis:'exclusive',taxRate:0,packedQty:0}]};
+ await db.prepare('INSERT INTO orders(tenant_id,id,store_id,stage,data_json,created_at) VALUES(?,?,?,?,?,?)').bind(admin.tenantId,legacy.id,store.storeId,'pending',JSON.stringify(legacy),legacy.submittedAt).run();
+ const saved=await executeCommand(db,store,command('submitOrder',[store.storeId,{[pid]:1},earliestStoreDeliveryDate()],{documentRoundingPolicy:'legacy-exact-v1'}));
+ assert.equal(saved.result.documentRoundingPolicy,'jpy-document-half-up-v1');
+ const visible=(await getState(db,store)).state.orders;assert.equal(visible.find(o=>o.id===legacy.id).documentRoundingPolicy,'legacy-exact-v1');assert.equal(visible.find(o=>o.id===saved.result.id).documentRoundingPolicy,'jpy-document-half-up-v1');
+ const read=async()=>JSON.parse((await db.prepare('SELECT data_json FROM orders WHERE tenant_id=? AND id=?').bind(admin.tenantId,legacy.id).first()).data_json);
+ assert.deepEqual(await read(),legacy);
+ await executeCommand(db,admin,command('setOrderDocumentNote',[legacy.id,'客户可见合成备注',0]));assert.equal((await read()).documentRoundingPolicy,undefined);
+ await assert.rejects(executeCommand(db,admin,command('setOrderDocumentRoundingPolicy',[legacy.id,'jpy-document-half-up-v1',1])),{status:400,code:'UNKNOWN_COMMAND'});
 });

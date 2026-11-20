@@ -3,7 +3,7 @@ import {storeOrderExpectedQuotes} from '../features/orders/store-order-editor.js
 
 export const isCloud = Boolean(globalThis.__KURAFLOW_SESSION__);
 export const principal = globalThis.__KURAFLOW_SESSION__?.principal || null;
-const fulfillmentArities={setStage:2,packLine:3,confirmPackLine:2,setPackLineDone:3,setPackingShortage:4,setPackingNote:4,resolvePackingIssue:2};
+const fulfillmentArities={setStage:2,packLine:3,confirmPackLine:2,setPackLineDone:3,setPackingShortage:4,setPackingShortfall:4,confirmDelivery:2,setPackingNote:4,resolvePackingIssue:2};
 
 export function imageDataBlob(data) {
   const match = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/.exec(data);
@@ -106,6 +106,7 @@ export function createCloudModel(session) {
     const operation = queue.catch(() => {}).then(async () => {
       try {
         const data = await cloudRequest('/api/commands', { type, args, idempotencyKey, ...extra });
+        if(!data.state||typeof data.state!=='object'||!Object.hasOwn(data,'result')||!Number.isSafeInteger(data.revision))throw new Error('服务器响应未完整接收，请重试。');
         if (data.state) apply(data.state);
         model.revision = data.revision ?? model.revision;
         keys.delete(fingerprint);
@@ -126,10 +127,14 @@ export function createCloudModel(session) {
     pending.set(fingerprint, operation);
     return operation;
   };
-  for (const type of ['purgeManualTask','updateManualTask','reorderManualTasks','setProductCost','enableUnlimitedStock','createQuotePlan','deleteQuotePlan','restoreQuotePlan','renameQuotePlan','setQuotePlanPrice','setQuotePlanProductAvailability','setStoreQuotePlan','setQuotePlanMembers','setWarehouseStock', 'setWarehouseUnitStock', 'setStoreUnitAllocation', 'setStoreAllocation', 'setUnitQuote', 'setSaleUnits', 'setSaleUnitEquations', 'setPrice', 'deleteStore', 'setStock', 'packLine', 'confirmPackLine', 'setPackLineDone', 'setPackingShortage', 'setPackingNote', 'resolvePackingIssue', 'resolveOrderIssue', 'setStage', 'remindOrder', 'recordIssue', 'confirmDelivery', 'importProducts', 'deleteProduct', 'restoreProduct', 'addManualTask', 'setManualTaskDone', 'setManualTaskDueDate', 'deleteManualTask', 'restoreManualTask']) {
+  for (const type of ['purgeManualTask','updateManualTask','reorderManualTasks','setProductCost','enableUnlimitedStock','createQuotePlan','deleteQuotePlan','restoreQuotePlan','renameQuotePlan','setQuotePlanPrice','setQuotePlanProductAvailability','setStoreQuotePlan','setQuotePlanMembers','setWarehouseStock', 'setWarehouseUnitStock', 'setStoreUnitAllocation', 'setStoreAllocation', 'setUnitQuote', 'setSaleUnits', 'setSaleUnitEquations', 'setPrice', 'deleteStore', 'setStock', 'packLine', 'confirmPackLine', 'setPackLineDone', 'setPackingShortage', 'setPackingShortfall', 'setOrderDocumentNote', 'setPackingNote', 'resolvePackingIssue', 'resolveOrderIssue', 'setStage', 'remindOrder', 'recordIssue', 'confirmDelivery', 'importProducts', 'deleteProduct', 'restoreProduct', 'addManualTask', 'setManualTaskDone', 'setManualTaskDueDate', 'deleteManualTask', 'restoreManualTask']) {
     model[type] = (...args) => model.command(type, args);
   }
   for(const [type,arity] of Object.entries(fulfillmentArities))model[type]=(...args)=>model.command(type,args.slice(0,arity),args[arity]===undefined?{}:{expectedOrderVersion:args[arity]});
+  model.setOrderDocumentTemplate=(id,template,version,requestId)=>model.command('setOrderDocumentTemplate',[id,template,version],requestId?{idempotencyKey:requestId}:{});
+  model.createPreorderLedger=(value,requestId)=>model.command('createPreorderLedger',[value],requestId?{idempotencyKey:requestId}:{});
+  model.adjustPreorderLedger=(id,changes,version,requestId)=>model.command('adjustPreorderLedger',[id,changes,version],requestId?{idempotencyKey:requestId}:{});
+  model.redeemPreorderLedger=(id,selection,version,requestId)=>model.command('redeemPreorderLedger',[id,selection,version],requestId?{idempotencyKey:requestId}:{});
   model.getStoreAccessCode = async storeId => (await cloudRequest('/api/admin/store-code',{storeId})).accessCode;
   const uploadedImages = new Map();
   const withUploadedImage = async value => {
@@ -163,7 +168,7 @@ export function createCloudModel(session) {
       return [id, { unit, price: quote.price, taxBasis: quote.taxBasis, taxRate: quote.taxRate, perBase: model.getUnitFactor(id, unit) }];
     }));
     const result = await model.command('submitOrder', [storeId, { ...cart }, date, note, units], { expectedQuotes });
-    model.state.cart = {}; model.state.cartUnits = {}; model.state.cartNote = ''; model.save();
+    model.state.cart = {}; model.state.cartUnits = {}; model.state.cartNote = ''; model.state.cartDeliveryDate = ''; model.save();
     return result;
   };
   model.updateStoreOrder = async (orderId,changes,expectedVersion,expectedQuotes,requestId) => {

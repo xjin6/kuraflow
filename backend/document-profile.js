@@ -1,11 +1,12 @@
 const own = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
-const fields = { name: 160, address: 400, phone: 80, representative: 120 };
+const fields = { name: 160, address: 400, phone: 80, representative: 120, registrationNumber: 14 };
 const imagePath = /^\/api\/images\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const fail = (message, status = 400, code = 'DOCUMENT_PROFILE_INVALID') => {
   throw Object.assign(new Error(message), { status, code });
 };
 const object = value => value && typeof value === 'object' && !Array.isArray(value)
   && [Object.prototype, null].includes(Object.getPrototypeOf(value));
+const issuerVersionOf = settings => Number.isSafeInteger(settings.issuerVersion) && settings.issuerVersion >= 0 ? settings.issuerVersion : 0;
 
 function scope(principal, write = false) {
   if (!principal) fail('请先登录。', 401, 'UNAUTHORIZED');
@@ -37,7 +38,10 @@ function normalizedIssuer(value, { strict = false, status = 400 } = {}) {
     fail('纳品书信息包含不支持的字段。');
   const issuer = {};
   for (const [key, max] of Object.entries(fields)) {
-    const text = value[key] ?? '';
+    let text = value[key] ?? '';
+    if (key === 'registrationNumber' && typeof text === 'string') text = text.normalize('NFKC').trim().toUpperCase();
+    if (key === 'registrationNumber' && text && !/^T\d{13}$/.test(text))
+      fail('登録番号须为 T 加 13 位数字；未确认时请留空。', status, 'DOCUMENT_REGISTRATION_INVALID');
     if (typeof text !== 'string' || text.length > max || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(text)
       || (key === 'name' && !text.trim())) fail(`纳品书${key === 'name' ? '公司名' : '信息'}不正确。`, status);
     issuer[key] = text.trim();
@@ -69,12 +73,13 @@ export async function getDocumentProfile(db, principal) {
     name: settings.companyName || company.name || row.name,
     address: company.address || '', phone: company.phone || '',
     representative: company.representative || company.contact || '',
+    registrationNumber: '',
   };
   const values = Object.fromEntries(Object.keys(fields).map(key => [key, own(configured, key) ? configured[key] : fallback[key]]));
   if (own(configured, 'sealUrl')) values.sealUrl = configured.sealUrl;
   const issuer = normalizedIssuer(values, { status: 409 });
   await validateSeal(db, principal, issuer);
-  return { version: row.revision, issuer };
+  return { version: row.revision, issuerVersion: issuerVersionOf(settings), issuer };
 }
 
 export async function saveDocumentProfile(db, principal, body, { writeGuard } = {}) {
@@ -87,7 +92,9 @@ export async function saveDocumentProfile(db, principal, body, { writeGuard } = 
   await validateSeal(db, principal, issuer);
   const settings = object(core.settings) ? core.settings : {};
   const priorIssuer = object(settings.issuer) ? settings.issuer : {};
-  const next = { ...core, settings: { ...settings, issuer: { ...priorIssuer, ...issuer, sealUrl: issuer.sealUrl || null } } };
+  const issuerVersion = issuerVersionOf(settings) + 1;
+  if (!Number.isSafeInteger(issuerVersion)) fail('纳品书信息版本不正确。', 409, 'DOCUMENT_PROFILE_CONFLICT');
+  const next = { ...core, settings: { ...settings, issuerVersion, issuer: { ...priorIssuer, ...issuer, sealUrl: issuer.sealUrl || null } } };
   const coreJSON = JSON.stringify(next);
   if (new TextEncoder().encode(coreJSON).byteLength > 1500000)
     fail('公司资料超过当前容量，请联系管理员归档。', 409, 'CAPACITY_LIMIT');
@@ -115,5 +122,5 @@ export async function saveDocumentProfile(db, principal, body, { writeGuard } = 
     }
     throw error;
   }
-  return { version: body.version + 1, issuer };
+  return { version: body.version + 1, issuerVersion, issuer };
 }

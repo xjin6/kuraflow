@@ -19,11 +19,12 @@ async function until(condition,label='the UI did not settle'){
   assert.fail(label);
 }
 function click(document,selector){const node=document.querySelector(selector);assert.ok(node,selector);node.click();return node;}
-async function fixture(t,{platform=false,url='https://profile.example.test/?page=overview',person=principal(),initialState=null,features={},requestOverride=null,now=null}={}){
+async function fixture(t,{platform=false,url='https://profile.example.test/?page=overview',person=principal(),initialState=null,features={},requestOverride=null,now=null,storedDraft=null}={}){
   const errors=[],calls=[],console=new VirtualConsole();console.on('jsdomError',error=>errors.push(error));
   const dom=new JSDOM('<!doctype html><div id="app"></div><div id="overlay-root"></div><div id="toast-container"></div>',{url,runScripts:'outside-only',pretendToBeVisual:true,virtualConsole:console});
   const {window}=dom,state=initialState||makeState();
   if(now)window.Date.now=now;
+  if(storedDraft)window.localStorage.setItem(`kuraflow-draft:${person.tenantId}:${person.userId}`,JSON.stringify(storedDraft));
   window.matchMedia=()=>({matches:true,addEventListener(){},removeEventListener(){},addListener(){},removeListener(){}});
   window.ResizeObserver=class{observe(){}unobserve(){}disconnect(){}};
   window.scrollTo=()=>{};window.HTMLElement.prototype.scrollIntoView=()=>{};
@@ -69,7 +70,7 @@ test('a checkout left open across cutoff is rejected before sending and retains 
 
 test('cancelled orders stay visible in management daily filters and details without fulfillment or PDF actions',async t=>{
   const state=makeState();state.orders=[{id:'cancelled-test',storeId:'store-a',deliveryDate:'2026-11-02',submittedAt:'2026-11-01T10:00:00Z',stage:'cancelled',cancelledAt:'2026-11-01T11:00:00Z',editVersion:1,items:[{productId:'old-product',productName:'原商品',unit:'袋',qty:2,price:100,taxBasis:'unspecified',taxRate:null}],shipping:0,shippingTax:0}];
-  const h=await fixture(t,{url:'https://profile.example.test/?page=orders&date=2026-11-02',initialState:state});
+  const h=await fixture(t,{url:'https://profile.example.test/?page=orders&date=2026-11-02',initialState:state,now:()=>Date.parse('2026-11-02T10:00:00+09:00')});
   assert.match(h.document.querySelector('[data-status="cancelled"]').textContent,/已撤销\s*1/);click(h.document,'[data-status="cancelled"]');await nextTurn();
   assert.match(h.document.querySelector('[data-cancelled-order]').textContent,/测试门店.*cancelled-test/s);assert.equal(h.document.querySelector('[data-action="stage"],[data-action="order-pdf"],[data-action="daily-order-pdf"]'),null);
   const detail=await fixture(t,{url:'https://profile.example.test/?page=orders&order=cancelled-test',initialState:state});
@@ -122,9 +123,9 @@ test('management uses a list icon and the personal footer opens its own employee
   assert.ok(reads.length);assert.ok(reads.every(call=>!new URL(call.path,window.location.origin).searchParams.has('store')));
 });
 test('management order date calendar loads complete server counts without changing the selected filter',async t=>{
- const {document,calls,window}=await fixture(t,{url:'https://profile.example.test/?page=orders&date=2026-11-05',requestOverride:route=>route.startsWith('/api/order-calendar?')?response({counts:[{date:'2026-11-05',count:7}]}):undefined});
+ const {document,calls,window}=await fixture(t,{url:'https://profile.example.test/?page=orders&date=2026-11-05',now:()=>Date.parse('2026-11-05T10:00:00+09:00'),requestOverride:route=>route.startsWith('/api/order-calendar?')?response({counts:[{date:'2026-11-05',count:7}]}):undefined});
  document.querySelector('.ui-date-trigger').click();await until(()=>document.querySelector('[data-date="2026-11-05"] .ui-calendar-order-count')?.textContent==='7');
- assert.equal(document.querySelector('#admin-date').value,'2026-11-05');assert.equal(new URLSearchParams(window.location.search).get('date'),'2026-11-05');
+ assert.equal(document.querySelector('#admin-date').value,'2026-11-05');assert.equal(new URLSearchParams(window.location.search).get('date'),null);
  const request=calls.find(call=>call.path.startsWith('/api/order-calendar?'));assert.ok(request);assert.equal(new URL(request.path,window.location.origin).searchParams.has('store'),false);
  const calendar=document.querySelector('.ui-calendar');document.querySelector('[data-date="2026-11-06"]').click();
  await until(()=>document.querySelector('#admin-date')?.value==='2026-11-06');await nextTurn();
@@ -162,7 +163,7 @@ test('ordinary management members keep their personal entry without store staff 
 
 test('store cart retains draft fields and hides the floating shortcut only while its full panel is visible',async t=>{
   const state=makeState();state.products=[{id:'p1',name:'带有长规格名称的订货商品',unit:'袋',category:'冷冻品',stockUnlimited:true}];state.prices={'store-a':{p1:1280}};state.cart={p1:2};state.cartNote='请联系收货人';state.cartDeliveryDate='2026-11-02';
-  const person=principal({role:'store',storeId:'store-a'}),{window,document}=await fixture(t,{url:'https://profile.example.test/?view=client',person,initialState:state});
+  const person=principal({role:'store',storeId:'store-a'}),{window,document}=await fixture(t,{url:'https://profile.example.test/?view=client',person,initialState:state,now:()=>Date.parse('2026-11-01T10:00:00+09:00')});
   const panel=document.querySelector('.cart-panel'),shortcut=document.querySelector('.mobile-cart-bar');assert.ok(panel);assert.ok(shortcut);
   assert.equal(panel.querySelector('#order-note').value,'请联系收货人');assert.equal(panel.querySelector('#delivery-date').value,'2026-11-02');
   assert.equal(panel.querySelector('.cart-line-amount').textContent,'￥2,560');assert.ok(panel.querySelector('.cart-submit'));assert.equal(panel.querySelector('.cart-hint'),null);
@@ -246,4 +247,52 @@ test('dispatch is hidden by default, rejects direct page entry and updates the m
   window.document.dispatchEvent(new window.CustomEvent('kuraflow:ui-features',{detail:{dispatchEnabled:false}}));
   assert.equal(document.querySelector('.nav-list [data-page="dispatch"]'),null);assert.equal(document.querySelector('.dispatch-workspace'),null);assert.equal(document.querySelector('h1').textContent,'经营概览');
   assert.match(window.sessionStorage.getItem('kuraflow-dispatch:'+JSON.stringify(['tenant-test','person-owner'])),/保留我的草稿/);
+});
+
+test('new management visits ignore stale date-only bookmarks and use the current Tokyo day',async t=>{
+ const h=await fixture(t,{url:'https://profile.example.test/?page=orders&date=2026-10-17',now:()=>Date.parse('2026-11-15T15:05:00Z')});
+ assert.equal(h.document.querySelector('#admin-date').value,'2026-11-16');assert.equal(new URLSearchParams(h.window.location.search).has('date'),false);
+});
+test('manual calendar selection survives same-day refresh; returning next Tokyo day updates without a data revision',async t=>{
+ let now=Date.parse('2026-11-16T23:59:00+09:00');const h=await fixture(t,{url:'https://profile.example.test/?page=orders',now:()=>now});
+ const input=h.document.querySelector('#admin-date');input.value='2026-10-17';input.dispatchEvent(new h.window.Event('change',{bubbles:true}));await until(()=>h.document.querySelector('#admin-date').value==='2026-10-17');
+ h.window.dispatchEvent(new h.window.Event('focus'));await nextTurn();assert.equal(h.document.querySelector('#admin-date').value,'2026-10-17');
+ now=Date.parse('2026-11-17T00:01:00+09:00');h.window.dispatchEvent(new h.window.Event('focus'));await until(()=>h.document.querySelector('#admin-date').value==='2026-11-17');assert.equal(new URLSearchParams(h.window.location.search).get('date'),'2026-11-17');await nextTurn();await nextTurn();
+});
+test('historical order and its explicit Back action retain the record day; menu entry returns to today',async t=>{
+ const state=makeState();state.products=[{id:'p1',name:'历史商品',unit:'袋',category:'冷冻品'}];state.orders=[{id:'old',storeId:'store-a',deliveryDate:'2026-10-17',stage:'delivered',items:[{productId:'p1',productName:'历史商品',unit:'袋',qty:1,packedQty:1,price:100,taxBasis:'exclusive',taxRate:.08}]}];
+ const h=await fixture(t,{url:'https://profile.example.test/?page=orders&order=old&date=2026-10-17',initialState:state,now:()=>Date.parse('2026-11-16T10:00:00+09:00')});
+ assert.match(h.document.querySelector('.order-detail-facts').textContent,/2026-10-17/);click(h.document,'[data-action="order-list"]');await until(()=>h.document.querySelector('#admin-date'));assert.equal(h.document.querySelector('#admin-date').value,'2026-10-17');
+ click(h.document,'.nav-item[data-page="orders"]');await until(()=>h.document.querySelector('#admin-date').value==='2026-11-16');
+});
+test('store visits normalize expired persisted dates while retaining products and notes',async t=>{
+ const state=makeState();state.products=[{id:'p1',name:'测试货品',unit:'袋',category:'冷冻品',stockUnlimited:true}];state.prices={'store-a':{p1:100}};
+ const h=await fixture(t,{url:'https://profile.example.test/?view=client&date=2026-10-17',person:principal({role:'store',storeId:'store-a'}),initialState:state,storedDraft:{cart:{p1:2},cartUnits:{p1:'袋'},cartNote:'保留我的备注',cartDeliveryDate:'2026-10-17'},now:()=>Date.parse('2026-11-16T10:00:00+09:00')});
+ assert.equal(h.document.querySelector('#delivery-date').value,'2026-11-17');assert.equal(h.document.querySelector('#order-note').value,'保留我的备注');assert.match(h.document.querySelector('.cart-lines').textContent,/× 2/);
+ const saved=JSON.parse(h.window.localStorage.getItem('kuraflow-draft:tenant-test:person-owner'));assert.equal(saved.cart.p1,2);assert.equal(saved.cartDeliveryDate,'2026-11-17');
+});
+test('store empty checkout advances at the cutoff on focus even when server revision stays unchanged',async t=>{
+ let now=Date.parse('2026-11-16T03:59:00+09:00');const h=await fixture(t,{url:'https://profile.example.test/?view=client',person:principal({role:'store',storeId:'store-a'}),now:()=>now});assert.equal(h.document.querySelector('#delivery-date').value,'2026-11-16');
+ now=Date.parse('2026-11-16T04:00:00+09:00');h.window.dispatchEvent(new h.window.Event('focus'));await until(()=>h.document.querySelector('#delivery-date').value==='2026-11-17');assert.equal(h.document.querySelector('#delivery-date').min,'2026-11-17');await nextTurn();await nextTurn();
+});
+
+test('successful store submission clears the remembered delivery day for the next new cart',async t=>{
+ const state=makeState();state.products=[{id:'p1',name:'测试货品',unit:'袋',category:'冷冻品',stockUnlimited:true}];state.prices={'store-a':{p1:100}};
+ const order={id:'new-order',storeId:'store-a',deliveryDate:'2030-01-02',submittedAt:'2026-11-16T00:00:00Z',stage:'pending',items:[{productId:'p1',productName:'测试货品',unit:'袋',qty:2,price:100,taxBasis:'unspecified',taxRate:null}]};
+ const h=await fixture(t,{url:'https://profile.example.test/?view=client',person:principal({role:'store',storeId:'store-a'}),initialState:state,storedDraft:{cart:{p1:2},cartUnits:{p1:'袋'},cartNote:'本单备注',cartDeliveryDate:'2030-01-02'},now:()=>Date.parse('2026-11-16T03:00:00+09:00'),requestOverride:(route)=>route==='/api/commands'?response({state:{...state,orders:[order]},result:order,revision:2}):undefined});
+ click(h.document,'[data-action="submit-order"]');await until(()=>h.document.querySelector('.daily-order-card'));
+ assert.equal(JSON.parse(h.window.localStorage.getItem('kuraflow-draft:tenant-test:person-owner')).cartDeliveryDate,'');
+ click(h.document,'.nav-item[data-page="products"]');await until(()=>h.document.querySelector('#delivery-date'));assert.equal(h.document.querySelector('#delivery-date').value,'2026-11-16');await nextTurn();
+});
+
+test('changing a filter also updates the browser-return snapshot rather than reviving its previous date',async t=>{
+ const h=await fixture(t,{url:'https://profile.example.test/?page=orders',now:()=>Date.parse('2026-11-16T10:00:00+09:00')});
+ h.window.history.replaceState({kuraflowView:{page:'orders',date:'2026-10-17',query:'',status:'all'}},'','?page=orders&date=2026-10-17');
+ const input=h.document.querySelector('#admin-date');input.value='2026-11-14';input.dispatchEvent(new h.window.Event('change',{bubbles:true}));await until(()=>h.window.history.state.kuraflowView.date==='2026-11-14');
+ h.window.dispatchEvent(new h.window.PopStateEvent('popstate',{state:h.window.history.state}));assert.equal(h.document.querySelector('#admin-date').value,'2026-11-14');await nextTurn();
+});
+
+test('a date deliberately selected after midnight is not overwritten by deferred rollover',async t=>{
+ let now=Date.parse('2026-11-16T23:59:00+09:00');const h=await fixture(t,{url:'https://profile.example.test/?page=orders',now:()=>now});
+ now=Date.parse('2026-11-17T00:01:00+09:00');const input=h.document.querySelector('#admin-date');input.value='2026-10-17';input.dispatchEvent(new h.window.Event('change',{bubbles:true}));await nextTurn();h.window.dispatchEvent(new h.window.Event('focus'));await nextTurn();await nextTurn();assert.equal(h.document.querySelector('#admin-date').value,'2026-10-17');
 });

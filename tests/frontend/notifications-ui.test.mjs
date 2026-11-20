@@ -10,6 +10,16 @@ const escape=value=>String(value??'').replace(/[&<>"']/g,character=>({'&':'&amp;
 const deferred=()=>{let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});return {promise,resolve,reject};};
 const event=(id,overrides={})=>({id,kind:'order-submitted',title:`门店 ${id} 提交了新订单`,body:`订单 ORD-${id}`,targetType:'order',targetId:`ORD-${id}`,orderId:`ORD-${id}`,createdAt:'2026-10-20T04:30:00.000Z',actorName:'门店负责人',isDemo:false,read:false,currentStatus:{label:'待配货',resolved:false},...overrides});
 const response=(items,overrides={})=>({items,unreadCount:items.filter(item=>!item.read).length,latestId:Math.max(0,...items.map(item=>item.id)),nextCursor:null,hasMore:false,...overrides});
+test('an older unread new order is shown ahead of progress without changing personal reads',async t=>{
+ const newOrder=event(1,{kind:'order_submitted',storeName:'测试 A 店'}),progress=Array.from({length:50},(_,index)=>event(index+10,{kind:'order_delivering',currentStatus:{label:'配送中',resolved:false}}));
+ const {ui,document,readCalls,act}=fixture(t,{list:async({filter})=>response(progress,{attentionItems:newOrder.read?[]:[newOrder],unreadCount:newOrder.read?50:51,latestId:59,hasMore:true,nextCursor:10}),markRead:async()=>{newOrder.read=true;return {unreadCount:50};}});
+ await ui.open();assert.equal(document.querySelector('.notification-event').dataset.notificationId,'1');assert.equal(document.querySelectorAll('.notification-event').length,51);assert.match(document.querySelector('[data-notification-priority="0"]').textContent,/新订单与变更|测试 A 店/);assert.deepEqual(readCalls,[]);
+ await act('notification-read',{notification:'1'});assert.equal(document.querySelector('[data-notification-id="1"]'),null);assert.equal(ui.getUnreadCount(),50);assert.equal(newOrder.currentStatus.label,'待配货');
+});
+test('structured partial-shortage copy shows the saved quantities without a later-delivery promise',async t=>{
+ const notice=event(3,{kind:'packing_shortage',body:'legacy fallback must not be used',bodyKey:'{0}：缺货 {1}，本次配送 {2} {3}',bodyParams:['<测试商品>',2,4,'袋'],currentStatus:{label:'缺货待处理',resolved:false}});
+ const {ui,document}=fixture(t,{list:async()=>response([notice])});await ui.open();const body=document.querySelector('.notification-event-content > p');assert.equal(body.textContent,'<测试商品>：缺货 2，本次配送 4 袋');assert.equal(body.querySelector('测试商品'),null);assert.doesNotMatch(body.textContent,/补货|补送|legacy fallback/);
+});
 
 function fixture(t,options={}) {
   const dom=new JSDOM('<!doctype html><main id="app"><button id="outside">业务页面</button></main>',{url:'http://localhost:8787/?page=overview',runScripts:'outside-only',pretendToBeVisual:true});

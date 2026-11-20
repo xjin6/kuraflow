@@ -1,11 +1,14 @@
 import { PDFDocument, rgb, fontkit, TTFReader, TTFWriter } from '../../../public/vendor/pdf-engine.js';
-import { tokyoDate, roundAmount } from '../../shared/settlement-data.js';
+import { tokyoDate, roundAmount, documentPayable } from '../../shared/settlement-data.js';
 
 const fontLoads=new Map();
 async function loadFont(name) {
-  if(!fontLoads.has(name))fontLoads.set(name,fetch('/public/fonts/'+name).then(response=>{
+  if(!fontLoads.has(name)){
+    const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),30000);
+    fontLoads.set(name,fetch('/public/fonts/'+name,{signal:controller.signal}).then(response=>{
     if(!response.ok)throw new Error('PDF 字体加载失败，请稍后重试。');return response.arrayBuffer();
-  }).catch(error=>{fontLoads.delete(name);throw error;}));
+    }).catch(error=>{fontLoads.delete(name);if(error.name==='AbortError')throw new Error('PDF 字体加载超时，请稍后重试。');throw error;}).finally(()=>clearTimeout(timer)));
+  }
   return fontLoads.get(name);
 }
 const clean=value=>String(value??'').replace(/[\r\n\t]+/g,' ').replace(/[\u0000-\u001f\u007f]/g,'');
@@ -23,15 +26,21 @@ async function loadSeal(issuer,provided) {
   if(provided)return new Uint8Array(provided);
   if(!issuer.sealUrl)return null;
   if(!sealPath(issuer.sealUrl))throw new Error('公章地址无效，请检查开票资料。');
-  const response=await fetch(issuer.sealUrl,{credentials:'same-origin',cache:'no-store'});
-  if(!response.ok)throw new Error('公章加载失败，请重试；尚未导出 PDF。');
-  const bytes=new Uint8Array(await response.arrayBuffer());
-  if(bytes.length>204800)throw new Error('公章文件过大，请重新配置。');
-  return bytes;
+  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),30000);
+  try{
+    const response=await fetch(issuer.sealUrl,{credentials:'same-origin',cache:'no-store',signal:controller.signal});
+    if(!response.ok)throw new Error('公章加载失败，请重试；尚未导出 PDF。');
+    const bytes=new Uint8Array(await response.arrayBuffer());
+    if(bytes.length>204800)throw new Error('公章文件过大，请重新配置。');
+    return bytes;
+  }catch(error){if(error.name==='AbortError')throw new Error('公章加载超时，请稍后重试。');throw error;}
+  finally{clearTimeout(timer);}
 }
 
 /** Landscape delivery note. Layout coordinates follow the approved October 17 reference. */
 export async function createOrderPDF(record,{fontBytes,serifFontBytes,sealBytes,issuedDate=tokyoDate()}={}) {
+  if(record.issuerConflict)throw new Error('发行资料不同，请逐笔查看纳品书。');
+  if(record.roundingPolicyConflict)throw new Error('原单取整规则不同，请逐笔查看纳品书。');
   const [sansData,serifData,sealData]=await Promise.all([
     fontBytes||loadFont('KuraflowDocumentSans.ttf'),serifFontBytes||loadFont('KuraflowDocumentSerif.ttf'),loadSeal(record.issuer,sealBytes),
   ]);
@@ -69,6 +78,7 @@ export async function createOrderPDF(record,{fontBytes,serifFontBytes,sealBytes,
     const lines=wrap(value,width,size,font);lines.forEach((row,i)=>text(row,center,baseline+i*leading,size,'center',font));return lines.length*leading;
   }
   const totals=[];
+  const payable=documentPayable(record);
   const allInclusive=record.lines.length>0&&record.lines.every(row=>row.taxBasis==='inclusive'&&known(row.tax));
   const hasInclusive=record.lines.some(row=>row.taxBasis==='inclusive'&&known(row.tax));
   if(!known(record.gross)) {
@@ -86,14 +96,21 @@ export async function createOrderPDF(record,{fontBytes,serifFontBytes,sealBytes,
     totals.push(['運賃',record.shipping],['運賃消費税',record.shippingTax]);
     totals.push(['総合計',known(record.gross)&&known(record.shippingTax)?roundAmount(record.gross+record.shipping+record.shippingTax):null]);
   }
+  // Only the final receivable is rounded. Historical unit prices, line totals,
+  // tax groups and any intermediate goods subtotal retain their saved precision.
+  totals.at(-1)[1]=payable.payableAmount;
+  if(known(payable.roundingDelta)&&payable.roundingDelta!==0)totals.splice(totals.length-1,0,['端数調整',payable.roundingDelta]);
   const notes=[];
   if(record.unpriced)notes.push('単価未確定の明細は小計に含めていません。');
   if(record.taxUnknown)notes.push('税区分未確認のため、消費税と税込合計は未確定です。');
   if(hasInclusive&&!allInclusive)notes.push('※ 税込表示の明細は、消費税を控除して小計を計算しています。');
-  if(!known(record.shipping))notes.push('運賃未確認（上記金額には含みません）。');
   if(record.aggregation&&record.shipping===null&&record.knownShipping>0)notes.push('登録済み運賃：'+money(record.knownShipping)+'（未確定分あり）。');
   if(record.order.isDemo)notes.push('デモ注文 / 演示订单');
   if(record.order.note&&!record.order.isDemo)notes.push('備考：'+clean(record.order.note));
+  // Only this explicit public field is printed. Internal packing notes and
+  // original chat/attachment contents must never become customer remarks.
+  const documentNote=String(record.order.documentNote||'').replace(/\r\n?/g,'\n');
+  if(documentNote.trim())notes.push('納品書備考：'+documentNote);
   const headerExtras=[];
   const clipHeader=(value,maxWidth,size,maxLines,label,font=serif)=>{
     const rows=wrap(value,maxWidth,size,font);
@@ -107,7 +124,8 @@ export async function createOrderPDF(record,{fontBytes,serifFontBytes,sealBytes,
   const addressRows=clipHeader(record.issuer.address,issuerWidth,9,2,'発行者住所：');
   const phoneRows=clipHeader(record.issuer.phone?'電話：'+record.issuer.phone:'',issuerWidth,9,1,'発行者電話：');
   const representativeRows=clipHeader(record.issuer.representative?'代表取締役：'+record.issuer.representative:'',220,9,2,'');
-  const noteLines=[...notes,...headerExtras].flatMap(note=>wrap(note,GRID[5]-GRID[0],8));
+  const registrationRows=clipHeader(record.issuer.registrationNumber?'登録番号：'+record.issuer.registrationNumber:'',220,9,1,'登録番号：');
+  const noteLines=[...notes,...headerExtras].flatMap(note=>String(note).split('\n').flatMap(line=>wrap(line,GRID[5]-GRID[0],8)));
   const nameFor=line=>{
     const name=clean(line.name),spec=clean(line.spec);
     const full=spec&&!name.replaceAll(' ','').includes(spec.replaceAll(' ',''))?name+' '+spec:name;
@@ -130,7 +148,7 @@ export async function createOrderPDF(record,{fontBytes,serifFontBytes,sealBytes,
     rows.push({...fragment,height:rowHeight});height+=rowHeight;
   }
   sheets.push(rows);
-  const grandTotal=hasShipping?totals.at(-1)[1]:record.gross;
+  const grandTotal=payable.payableAmount;
   function header() {
     page=doc.addPage(PAGE);
     text('発行日：'+clean(issuedDate).replaceAll('-','/'),540.84,76.86,13.12,'center');
@@ -143,6 +161,7 @@ export async function createOrderPDF(record,{fontBytes,serifFontBytes,sealBytes,
     addressRows.forEach((row,i)=>text(row,540.6,147.3+i*11.3,9,'center'));
     phoneRows.forEach(row=>text(row,540.6,147.3+addressRows.length*11.3,9,'center'));
     representativeRows.forEach((row,i)=>text(row,540.6,193.22+i*11.3,9,'center'));
+    registrationRows.forEach(row=>text(row,540.6,220,9,'center'));
     if(seal)page.drawImage(seal,{x:604.7,y:PAGE[1]-166.5,width:52,height:47.2});
     text(record.order.stage==='delivered'?'下記の通り納品いたしました。':'下記の通り納品予定です。',237.6,182.81,9,'center');
     text('金額（税込）',102,229.12,18);
@@ -171,7 +190,7 @@ export async function createOrderPDF(record,{fontBytes,serifFontBytes,sealBytes,
       // Additional taxes/freight and lengthy remarks can continue on their own
       // page without colliding with totals. Ordinary notes keep the reference grid.
       for(const line of noteLines) {
-        if(top+18>PAGE[1]-30){page=doc.addPage(PAGE);top=70;text(clean(record.store.name)+'御中',GRID[0],45,12,'left',sans);text('納品書 / 備考',GRID[5],45,12,'right',sans);}
+        if(top+16>PAGE[1]-30){page=doc.addPage(PAGE);top=70;text(clean(record.store.name)+'御中',GRID[0],45,12,'left',sans);text('納品書 / 備考',GRID[5],45,12,'right',sans);}
         text(line,GRID[0],top+16,8);top+=12;
       }
     } else {

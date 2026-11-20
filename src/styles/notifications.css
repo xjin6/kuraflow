@@ -8,6 +8,13 @@
 .notifications-toolbar > .text-button { font-size:11px; white-space:nowrap; }
 .notifications-event-list { max-height:min(54vh,500px); min-height:245px; overflow-y:auto; overscroll-behavior:contain; scrollbar-width:thin; }
 .notifications-event-list ol { margin:0; padding:0; list-style:none; display:flex; flex-direction:column; gap:5px; }
+.notification-group + .notification-group { margin-top:14px; }
+.notification-group > h3 { margin:0; padding:8px 10px 6px; color:var(--ui-muted); font-size:12px; line-height:20px; font-weight:550; }
+.notification-group > h3 > span { margin-left:6px; font-variant-numeric:tabular-nums; }
+.notification-group[data-notification-priority="0"] > h3 { color:var(--ui-accent); }
+.notification-event.is-priority { box-shadow:inset 3px 0 var(--ui-accent); }
+.notification-event.is-priority .notification-event-heading strong { color:var(--ui-accent); font-weight:600; }
+.notification-event-content > .notification-store-name { margin-bottom:0; color:var(--ui-text); }
 .notification-event { display:flex; align-items:flex-start; gap:12px; padding:13px 10px; border-radius:6px; background:transparent; }
 .notification-event.is-unread { background:var(--ui-selected); }
 .notification-event-icon { display:grid; place-items:center; width:28px; height:28px; flex:none; color:#8497a7; margin-top:1px; }

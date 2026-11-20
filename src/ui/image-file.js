@@ -11,7 +11,7 @@ export function fileBytes(file) {
     reader.onerror=()=>reject(new Error('图片无法读取。'));reader.readAsArrayBuffer(file);
   });
 }
-export async function readLocalImage(file,{signal,maxBytes=10*1024*1024,maxSide=2048}={}) {
+export async function readLocalImage(file,{signal,maxBytes=10*1024*1024,maxSide=2048,onDecoded}={}) {
   if(!isImageFile(file))throw new Error('请选择 JPG、PNG、WebP 或 HEIC 图片。');
   if(!file.size||file.size>maxBytes)throw new Error('请选择不超过 10 MB 的文件。');
   signal?.throwIfAborted();
@@ -31,6 +31,9 @@ export async function readLocalImage(file,{signal,maxBytes=10*1024*1024,maxSide=
     });
     signal?.throwIfAborted();
     if(!image.naturalWidth||!image.naturalHeight||image.naturalWidth*image.naturalHeight>60000000)throw new Error('图片分辨率过大，请缩小后上传。');
+    // Let segmented readers consume the decoded source while its object URL
+    // is alive, without first making a full-size intermediate canvas/JPEG.
+    if(typeof onDecoded==='function')return await onDecoded(image);
     const scale=Math.min(1,maxSide/Math.max(image.naturalWidth,image.naturalHeight));
     const canvas=document.createElement('canvas');canvas.width=Math.max(1,Math.round(image.naturalWidth*scale));canvas.height=Math.max(1,Math.round(image.naturalHeight*scale));
     const context=canvas.getContext('2d');if(!context)throw new Error('图片无法读取。');

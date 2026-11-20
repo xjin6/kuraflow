@@ -2,6 +2,12 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 export const projectRoot=path.resolve(fileURLToPath(new URL('../../',import.meta.url)));
 export const browserSources={
+  "document-issuer.js": "src/shared/document-issuer.js",
+  "preorder-ledger.js": "src/shared/preorder-ledger.js",
+  "preorder-ui.js": "src/features/stores/preorder-ui.js",
+  "search-text.js": "src/shared/search-text.js",
+  "search-fold-map.js": "src/shared/search-fold-map.js",
+  "business-date.js": "src/shared/business-date.js",
   "store-order-editor.js": "src/features/orders/store-order-editor.js",
   "store-order-policy.js": "src/shared/store-order-policy.js",
   "fulfillment.js": "src/shared/fulfillment.js",
@@ -9,6 +15,8 @@ export const browserSources={
   "dispatch-name.js": "src/shared/dispatch-name.js",
   "image-file.js": "src/ui/image-file.js",
   "file-delivery.js": "src/ui/file-delivery.js",
+  "pdf-preview.js": "src/ui/pdf-preview.js",
+  "pdf-file.js": "src/ui/pdf-file.js",
   "document-templates.js": "src/shared/document-templates.js",
   "dispatch-ui.js": "src/features/orders/dispatch-ui.js",
   "dispatch-order.js": "src/shared/dispatch-order.js",
@@ -54,6 +62,8 @@ export const browserSources={
   "japan-addresses.js": "src/shared/japan-addresses.js"
 };
 export const styleSources={
+  "pdf-preview.css": "src/styles/pdf-preview.css",
+  "preorder.css": "src/styles/preorder.css",
   "store-order-editor.css": "src/styles/store-order-editor.css",
   "dispatch.css": "src/styles/dispatch.css",
   "daily-orders.css": "src/styles/daily-orders.css",

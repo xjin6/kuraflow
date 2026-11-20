@@ -3,9 +3,9 @@
 .order-list-modebar > span { color:var(--ui-muted); font-size:12px; }
 .daily-order-view { min-width:0; max-width:100%; overflow-x:auto; white-space:nowrap; }
 .order-list-modebar > span { flex:none; white-space:nowrap; }
-.daily-order-list { display:grid; gap:18px; }
+.daily-order-list { display:grid; gap:14px; }
 .daily-order-card { min-width:0; overflow:hidden; }
-.daily-order-heading { display:flex; align-items:center; gap:12px; padding:20px; }
+.daily-order-heading { display:flex; align-items:center; gap:12px; padding:16px 20px 12px; }
 .daily-order-heading > .store-avatar { flex:none; }
 .daily-order-identity { flex:1; min-width:0; }
 .daily-order-identity h2 { margin:0; font-size:16px; line-height:24px; font-weight:550; color:var(--ui-text); overflow-wrap:anywhere; }
@@ -52,6 +52,16 @@
 .daily-original-row > p { grid-column:1/-1; margin:0; color:var(--ui-muted); font-size:12px; white-space:pre-wrap; overflow-wrap:anywhere; }
 .daily-order-footer { display:flex; justify-content:space-between; align-items:center; gap:12px; padding:14px 20px; border-top:1px solid var(--ui-border); }
 .daily-order-footer > span { font-size:12px; color:var(--ui-muted); }
+.daily-packing-entry { display:flex; align-items:center; gap:8px; padding:0 20px 14px; }
+.daily-packing-entry > div { flex:1; min-width:0; }
+.daily-packing-entry strong,.daily-packing-entry span { display:block; font-size:12px; line-height:20px; overflow-wrap:anywhere; }
+.daily-packing-entry strong { color:var(--ui-text); font-weight:500; }
+.daily-packing-entry span { color:var(--ui-muted); }
+.daily-packing-entry .btn { flex:none; }
+.daily-packing-choices > div { display:flex; justify-content:space-between; align-items:center; gap:12px; padding:12px 0; border-top:1px solid var(--ui-border); }
+.daily-packing-choices > div > div { min-width:0; }
+.daily-packing-choices strong,.daily-packing-choices span { display:block; overflow-wrap:anywhere; font-size:13px; line-height:22px; }
+.daily-packing-choices span { color:var(--ui-muted); font-size:12px; }
 @media(max-width:720px){
  .fulfillment-workspace > .order-list-modebar { padding:12px 14px; }
  .daily-order-heading { padding:16px; flex-wrap:wrap; gap:8px 10px; }
@@ -66,4 +76,7 @@
  .daily-original-amount { grid-column:1; }
  .daily-original-row > .btn { grid-column:2; justify-self:end; min-height:32px; }
  .daily-order-footer { padding:12px 16px; }
+ .daily-packing-entry { padding:0 16px 12px; flex-wrap:wrap; }
+ .daily-packing-entry > div { flex-basis:100%; }
+ .daily-packing-entry > div strong,.daily-packing-entry > div span { display:inline; margin-right:8px; }
 }

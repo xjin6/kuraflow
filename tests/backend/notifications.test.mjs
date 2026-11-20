@@ -44,6 +44,12 @@ async function submit(context, options = {}) {
 }
 const query = value => new URLSearchParams(value);
 const count = async tenantId => (await db.prepare('SELECT count(*) AS n FROM notification_events WHERE tenant_id = ?').bind(tenantId).first()).n;
+test('management priority lane exposes an older new order beyond the first progress page without changing reads or orders',async()=>{
+ const context=await setup('notify-priority');const {result:order}=await submit(context);const before=await loadState(db,context.admin.tenantId);
+ const events=Array.from({length:57},(_,index)=>({eventKey:'progress-'+index,kind:'order_delivering',title:'普通进度',body:'测试进度',targetType:'order',targetId:'history-'+index,orderId:'history-'+index,isDemo:false,createdAt:new Date().toISOString(),actorName:''}));await db.batch(notificationStatements(db,context.admin.tenantId,events));
+ const page=await listNotifications(db,context.admin,query({filter:'unread'}));assert.equal(page.items.length,50);assert.equal(page.items.some(item=>item.targetId===order.id),false);assert.equal(page.attentionItems.length,1);assert.equal(page.attentionItems[0].targetId,order.id);assert.equal(page.attentionItems[0].storeName,'测试门店 A');assert.equal(page.unreadCount,58);
+ await markNotificationsRead(db,context.admin,{ids:[page.attentionItems[0].id]});assert.equal((await listNotifications(db,context.admin)).attentionItems.length,0);assert.equal((await listNotifications(db,context.otherAdmin)).attentionItems.length,1);assert.deepEqual(await loadState(db,context.admin.tenantId),before);
+});
 async function insertEvents(tenantId, size, { demo = false, prefix = crypto.randomUUID() } = {}) {
   const events = Array.from({ length: size }, (_, index) => ({
     eventKey: prefix + '-' + index, kind: 'order_submitted', title: '测试订单通知', body: '测试内容',
@@ -211,6 +217,15 @@ test('shortages are persisted once, can be resolved without packing, and private
   const storeLine = (await getState(db, context.store)).state.orders[0].items[0];
   assert.equal(storeLine.packingNote, undefined); assert.equal(storeLine.packingIssue, undefined);
   assert.deepEqual((await listNotifications(db, context.admin)).items.find(event => event.kind === 'packing_shortage').currentStatus, { label: '缺货已处理', resolved: true });
+});
+test('partial shortage messages keep each saved delivery quantity and never promise later replenishment',async()=>{
+ const context=await setup('notify-partial-snapshot'),pid=context.product.id;
+ const {result:order}=await executeCommand(db,context.admin,cmd('submitOrder',['store-a',{[pid]:6},tokyoToday(),'']));
+ const firstCommand={...cmd('setPackingShortfall',[order.id,pid,2,0]),expectedOrderVersion:0};await executeCommand(db,context.admin,firstCommand);await executeCommand(db,context.admin,firstCommand);
+ let page=await listNotifications(db,context.admin),first=page.items.find(item=>item.kind==='packing_shortage');assert.deepEqual(first.bodyParams,['配货测试商品',2,4,'箱']);assert.doesNotMatch(first.body,/补货|补送/);assert.equal(page.items.filter(item=>item.kind==='packing_shortage').length,1);
+ await executeCommand(db,context.admin,{...cmd('setPackingShortfall',[order.id,pid,3,1]),expectedOrderVersion:1});
+ page=await listNotifications(db,context.admin);const messages=page.items.filter(item=>item.kind==='packing_shortage');assert.equal(messages.length,2);assert.deepEqual(messages.find(item=>item.id===first.id).bodyParams,['配货测试商品',2,4,'箱']);assert.deepEqual(messages.find(item=>item.id!==first.id).bodyParams,['配货测试商品',3,3,'箱']);assert.ok(messages.every(item=>!item.body.includes('packing-shortfall-v1')));
+ assert.ok((await listNotifications(db,context.store)).items.every(item=>item.kind!=='packing_shortage'));
 });
 
 test('order exception resolutions preserve the original note and cannot be done by store users', async () => {

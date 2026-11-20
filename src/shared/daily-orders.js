@@ -1,9 +1,12 @@
+import {documentIssuerSignature} from './document-issuer.js';
 import {orderSettlement,roundAmount} from './settlement-data.js';
+import {matchesSearch} from './search-text.js';
+import {orderDocumentTemplate,orderDocumentRoundingPolicy} from './document-templates.js';
 
 const stages=['pending','packing','ready','delivering','delivered'];
 const sumQuantity=values=>Number(values.reduce((sum,n)=>sum+Number(n||0),0).toPrecision(15));
 const sumMoney=(rows,key)=>rows.some(row=>row[key]===null)?null:roundAmount(rows.reduce((sum,row)=>sum+row[key],0));
-const quantityKey=line=>JSON.stringify([line.productId,line.name,line.spec,line.unit]);
+const quantityKey=line=>JSON.stringify([line.productId,line.name,line.spec,line.unit,line.category]);
 const priceKey=line=>JSON.stringify([line.price,line.taxBasis,line.taxRate,line.perBase]);
 const knownDate=value=>{
   if(!/^\d{4}-\d{2}-\d{2}$/.test(value||''))return '';
@@ -12,7 +15,27 @@ const knownDate=value=>{
 };
 export const deliveryDay=order=>knownDate(order.deliveryDate);
 export const dailyOrderKey=order=>JSON.stringify([order.storeId,deliveryDay(order)||'unknown:'+order.id,Boolean(order.isDemo)]);
-
+export const orderSubmittedTime=order=>{
+  const value=order.submittedAt;
+  if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}T/.test(value))return null;
+  const time=Date.parse(value);return Number.isFinite(time)?time:null;
+};
+/** Missing historical timestamps remain unknown; IDs only break stable ties. */
+export function compareOrdersFIFO(a,b){
+  const left=orderSubmittedTime(a),right=orderSubmittedTime(b);
+  return (left===null?right===null?0:1:right===null?-1:left-right)||String(a.id).localeCompare(String(b.id));
+}
+export function nextPackingOrder(orders,current){
+  return orders.filter(order=>order.id!==current.id&&order.deliveryDate===current.deliveryDate
+    &&Boolean(order.isDemo)===Boolean(current.isDemo)&&['pending','packing'].includes(order.stage)).sort(compareOrdersFIFO)[0]||null;
+}
+export function todayOrderWork(orders,day,{includeDemo=false}={}){
+  const visible=orders.filter(order=>order.stage!=='cancelled'&&(includeDemo||!order.isDemo));
+  const submittedDay=order=>{const time=orderSubmittedTime(order);return time===null?'':new Date(time+9*60*60*1000).toISOString().slice(0,10);};
+  return {newOrders:visible.filter(order=>submittedDay(order)===day).sort(compareOrdersFIFO),
+    fulfillmentOrders:visible.filter(order=>order.deliveryDate===day&&['pending','packing','ready','delivering'].includes(order.stage)).sort(compareOrdersFIFO)};
+}
+const firstOutstanding=group=>group.orders.find(order=>!['delivered','cancelled'].includes(order.stage))||group.orders[0];
 /** A read-only view over saved orders. Never creates or replaces a business order. */
 export function dailyOrderSummary(model,orders,issuer={}) {
   orders=orders.filter(order=>order.stage!=='cancelled');
@@ -20,7 +43,12 @@ export function dailyOrderSummary(model,orders,issuer={}) {
   const key=dailyOrderKey(orders[0]);
   if(orders.some(order=>dailyOrderKey(order)!==key))throw new Error('只能汇总同一门店、同一配送日的订单。');
   const unique=[...new Map(orders.map(order=>[order.id,order])).values()]
-    .sort((a,b)=>String(a.submittedAt||a.date||'').localeCompare(String(b.submittedAt||b.date||''))||a.id.localeCompare(b.id));
+    .sort(compareOrdersFIFO);
+  const issuerSignatures=new Set(unique.map(order=>documentIssuerSignature(order.documentIssuer)));
+  const issuerConflict=issuerSignatures.size>1,savedIssuer=issuerConflict?null:unique[0].documentIssuer??null;
+  const roundingPolicies=new Set(unique.map(orderDocumentRoundingPolicy)),roundingPolicyConflict=roundingPolicies.size>1;
+  const documentTemplate=unique.some(order=>orderDocumentTemplate(order)==='beverage-split')?'beverage-split':'general';
+  const documentNote=unique.filter(order=>String(order.documentNote||'').trim()).map(order=>order.id+'：'+order.documentNote).join('\n');
   const records=unique.map(order=>orderSettlement(model,order,issuer));
   const rawLines=records.flatMap(record=>record.lines.map((line,index)=>({...line,
     perBase:record.order.items.find(item=>item.productId===line.productId)?.perBase??null,
@@ -55,8 +83,9 @@ export function dailyOrderSummary(model,orders,issuer={}) {
   const taxGroups=[...new Set(records.flatMap(record=>record.taxGroups.map(row=>row.rate)))].sort((a,b)=>a-b).map(rate=>({rate,
     net:roundAmount(records.reduce((sum,record)=>sum+(record.taxGroups.find(row=>row.rate===rate)?.net||0),0)),
     tax:roundAmount(records.reduce((sum,record)=>sum+(record.taxGroups.find(row=>row.rate===rate)?.tax||0),0))}));
-  return {key,id:'daily:'+unique[0].storeId+':'+(day||unique[0].id),day,store:{...records[0].store},issuer:{...issuer},
-    order:{id:'daily:'+unique[0].storeId+':'+day,storeId:unique[0].storeId,deliveryDate:day,stage:allDelivered?'delivered':'pending',isDemo:Boolean(unique[0].isDemo),note:unique.filter(order=>order.note).map(order=>order.id+'：'+order.note).join('；')},
+  return {key,id:'daily:'+unique[0].storeId+':'+(day||unique[0].id),day,store:{...records[0].store},issuer:{...issuer},issuerConflict,roundingPolicyConflict,
+    order:{id:'daily:'+unique[0].storeId+':'+day,storeId:unique[0].storeId,deliveryDate:day,stage:allDelivered?'delivered':'pending',isDemo:Boolean(unique[0].isDemo),note:unique.filter(order=>order.note).map(order=>order.id+'：'+order.note).join('；'),
+      entrySource:{documentTemplate},documentRoundingPolicy:orderDocumentRoundingPolicy(unique[0]),documentNote,...(savedIssuer?{documentIssuer:structuredClone(savedIssuer)}:{})},
     aggregation:{kind:'store-day',day,orderIds:unique.map(order=>order.id),count:unique.length},orders:unique,records,
     lines:lines.map((line,index)=>({...line,index:index+1})),summaryLines,productCount:new Set(rawLines.map(line=>line.productId)).size,
     statuses:stages.map(stage=>({stage,count:unique.filter(order=>order.stage===stage).length})).filter(row=>row.count),
@@ -70,12 +99,11 @@ export function groupDailyOrders(model,orders,issuer={}) {
   const groups=new Map();
   for(const order of orders){if(order.stage==='cancelled')continue;const key=dailyOrderKey(order);if(!groups.has(key))groups.set(key,[]);groups.get(key).push(order);}
   return [...groups.values()].map(rows=>dailyOrderSummary(model,rows,issuer))
-    .sort((a,b)=>b.day.localeCompare(a.day)||a.store.name.localeCompare(b.store.name,'zh-CN')||a.key.localeCompare(b.key));
+    .sort((a,b)=>b.day.localeCompare(a.day)||compareOrdersFIFO(firstOutstanding(a),firstOutstanding(b))||a.key.localeCompare(b.key));
 }
 
 export function filterDailyOrders(groups,{status='all',query=''}={}) {
-  const word=query.trim().toLocaleLowerCase();
   // Match a group without truncating its members; totals always cover the day.
   return groups.filter(group=>(status==='all'||group.orders.some(order=>order.stage===status))
-    &&(!word||[group.store.name,group.day,...group.orders.map(order=>order.id)].some(value=>String(value).toLocaleLowerCase().includes(word))));
+    &&matchesSearch(query,group.store.name,group.day,...group.orders.map(order=>order.id)));
 }

@@ -14,3 +14,19 @@ test('unlimited and unknown inventory remain distinct while finite allocations a
 test('ordinary shortage notes do not remove billable rows or modify inventory',()=>{
  const m=fixture(),o=m.state.orders[0];m.setPackingNote('o','p1','缺货等待补齐','shortage');assert.equal(orderSettlement(m,o).lines.length,2);assert.equal(m.state.inventory.p1,70);assert.equal(o.items[0].shortageExcluded,undefined);
 });
+
+test('partial shortage keeps ordered quantity, releases only the shortfall and bills delivered quantity',()=>{
+ const m=fixture();m.state.orders[0].items[0].qty=6;m.state.orders[0].items[0].baseQty=90;m.state.inventory.p1=10;m.state.products[0].stock=10;
+ m.setPackingShortfall('o','p1',2,0);const line=m.state.orders[0].items[0];assert.equal(line.qty,6);assert.equal(line.shortageQty,2);assert.equal(line.shortageExcluded,false);assert.equal(m.state.inventory.p1,40);assert.equal(m.getReservedQty('p1'),60);
+ const record=orderSettlement(m,m.state.orders[0]);assert.equal(record.lines[0].qty,4);assert.equal(record.lines[0].total,6000);m.setPackLineDone('o','p1',true);assert.equal(line.packedQty,4);
+ const before=JSON.stringify(m.state);assert.throws(()=>m.setPackingShortfall('o','p1',7,line.packingVersion),/不能超过/);assert.equal(JSON.stringify(m.state),before);
+});
+test('cancelling a partially short order releases only remaining reservations',()=>{
+ const m=fixture();m.state.orders[0].items[0].qty=6;m.state.orders[0].items[0].baseQty=90;m.state.inventory.p1=10;m.state.products[0].stock=10;
+ m.setPackingShortfall('o','p1',2,0);m.cancelStoreOrder('o',1);assert.equal(m.state.inventory.p1,100);assert.equal(m.state.orders[0].stage,'cancelled');
+});
+test('store note-only edit preserves partial shortage and increasing actual delivery rechecks current availability',()=>{
+ const m=fixture();const o=m.state.orders[0];o.items[0].qty=6;o.items[0].baseQty=90;m.state.inventory.p1=10;m.state.products[0].stock=10;
+ m.setPackingShortfall('o','p1',2,0);m.updateStoreOrder('o',{quantities:{p1:6,p2:1},units:{p1:'箱',p2:'瓶'},note:'只改备注'},1);assert.equal(o.items[0].shortageQty,2);assert.equal(m.state.inventory.p1,40);
+ m.state.products[0].deletedAt='now';const before=JSON.stringify(m.state);assert.throws(()=>m.updateStoreOrder('o',{quantities:{p1:5,p2:1},units:{p1:'箱',p2:'瓶'}},2),/已删除/);assert.equal(JSON.stringify(m.state),before);
+});

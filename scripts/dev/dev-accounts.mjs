@@ -32,6 +32,17 @@ try { platformKey=(await fs.readFile(path.join(privateDir,'platform-key.txt'),'u
 const setup=await provisionPlatform(db,{key:platformKey});
 if(setup.platformKey)await fs.writeFile(path.join(privateDir,'platform-key.txt'),setup.platformKey+'\n',{mode:0o600});
 await migrateExistingOrganizations(db,{STORE_CODE_KEY:codeKey});
+// Optional explicit synthetic review fixture, available only to this loopback
+// development server. Never imported into the Worker or cloud assets.
+if(namespace){
+  let review;try{review=JSON.parse(await fs.readFile(path.join(privateDir,'review-features.json'),'utf8'));}catch{}
+  if(review?.enabled===true){const stamp=new Date().toISOString();await db.batch([
+    db.prepare('INSERT OR IGNORE INTO tenant_features(tenant_id,flow_enabled,version,updated_at) VALUES(?,0,1,?)').bind('local-demo-kitchen',stamp),
+    db.prepare('INSERT OR IGNORE INTO tenant_dispatch_features(tenant_id,enabled,updated_at) VALUES(?,1,?)').bind('local-demo-kitchen',stamp),
+    db.prepare('INSERT OR IGNORE INTO tenant_portal_features(tenant_id,admin_multilingual_enabled,admin_notifications_enabled,store_flow_enabled,store_multilingual_enabled,store_notifications_enabled,updated_at) VALUES(?,1,1,0,1,1,?)').bind('local-demo-kitchen',stamp)
+  ]);}
+}
+
 const flowService=createLocalFlowRuntime({db,privateDir,codeKey});
 await flowService.importConnections();
 const server=http.createServer(async(req,res)=>{try{
@@ -48,13 +59,18 @@ const server=http.createServer(async(req,res)=>{try{
  if(req.url==='/local-setup'){
   res.writeHead(302,{Location:origin+'/?login=platform','Cache-Control':'no-store','Referrer-Policy':'no-referrer'});res.end();return;
  }
- const parts=[];let size=0;for await(const chunk of req){size+=chunk.length;if(size>1500000){res.writeHead(413);res.end('Request too large');return;}parts.push(chunk);}
+ const parts=[];let size=0;for await(const chunk of req){size+=chunk.length;if(size>(requestURL.pathname==='/api/document-files'?8*1024*1024:1500000)){res.writeHead(413);res.end('Request too large');return;}parts.push(chunk);}
  const bytes=Buffer.concat(parts);
  if(requestURL.pathname==='/__local-preview/login'){
   const response=await loginToLocalPreview(new Request(requestURL,{method:req.method,headers:req.headers,...(bytes.length?{body:bytes}:{})}),{db,env:{DB:db,LOCAL_TEST:'1',PUBLIC_ORIGIN:''}});
   res.writeHead(response.status,Object.fromEntries(response.headers));res.end(Buffer.from(await response.arrayBuffer()));return;
  }
  let portal=req.headers['x-kuraflow-preview-portal'];
+ if(!portal&&['GET','HEAD'].includes(req.method)&&/^\/api\/document-files\/[a-f0-9-]{36}\//.test(requestURL.pathname)){
+  const file=await db.prepare('SELECT role FROM document_files WHERE id=?').bind(requestURL.pathname.split('/')[3]).first();
+  if(file)portal=file.role==='store'?'store':'kitchen';
+ }
+
  if(!previewPortals.has(portal)&&req.headers.referer){try{const ref=new URL(req.headers.referer);if(ref.origin===requestURL.origin)portal=previewPortal(ref);}catch{}}
  if(requestURL.pathname.startsWith('/api/flow/')||requestURL.pathname==='/api/platform/flow'||requestURL.pathname.startsWith('/api/platform/flow/')){
   const controller=new AbortController();res.once('close',()=>controller.abort());
@@ -71,7 +87,7 @@ const server=http.createServer(async(req,res)=>{try{
   headers.set('X-Frame-Options','SAMEORIGIN');headers.set('Content-Security-Policy',headers.get('Content-Security-Policy').replace("frame-ancestors 'none'","frame-ancestors 'self'"));
  }
  if(headers.get('Content-Type')?.includes('text/html'))body=Buffer.from(body.toString('utf8').replace('</head>','<script src="/__local-preview/entry.js"></script></head>'));
- headers.delete('Content-Length');
+ if(!headers.get('Content-Type')?.startsWith('application/pdf'))headers.delete('Content-Length');
  res.writeHead(response.status,{...Object.fromEntries(headers),...(cookies.length?{'Set-Cookie':cookies.map(value=>scopedPreviewCookie(value,portal))}:{})});res.end(body);
  }catch(error){if(res.headersSent){if(!res.destroyed)res.end();}else{res.writeHead(500);res.end('Local preview unavailable');}if(error.name!=='AbortError')console.error('Local preview request failed');}});
 server.listen(port,'127.0.0.1',()=>console.log(`Account preview ready: ${origin}/local-setup (persistent local data; no production access)`));

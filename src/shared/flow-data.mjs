@@ -1,4 +1,4 @@
-import {deliveryItems} from './fulfillment.js';
+import {deliveryItems,deliveryBaseQuantity} from './fulfillment.js';
 /** Local Flow preview: allowlisted, tenant-scoped business observations only. */
 import { savedAmount, deliveryDay, validDay } from './overview-data.js';
 import { KitchenModel } from './data.js';
@@ -91,7 +91,7 @@ function indexSnapshot(snapshot) {
     if (!STAGES.slice(0, 4).includes(order.stage)) continue;
     const orderAmounts = new Map();
     for (const line of deliveryItems(order)) orderAmounts.set(line.productId,
-      (orderAmounts.get(line.productId) || 0) + (number(line.baseQty ?? line.qty) || 0));
+      (orderAmounts.get(line.productId) || 0) + (number(deliveryBaseQuantity(line)) || 0));
     for (const [id, value] of orderAmounts) reservedByProduct.set(id, (reservedByProduct.get(id) || 0) + value);
   }
   const add = (kind, id, label, data, extra = {}) => {
@@ -120,7 +120,7 @@ function indexSnapshot(snapshot) {
   for (const order of state.orders || []) add('order', order.id, `${order.storeName || stores.get(order.storeId)?.name || '门店'} · ${order.id}`, {
     ...select(order, ['id', 'storeId', 'storeName', 'date', 'deliveryDate', 'submittedAt', 'stage', 'note', 'departedAt', 'deliveredAt', 'receivedBy', 'issue', 'issueReportedAt', 'shipping', 'shippingTax', 'updatedAt', 'editVersion', 'cancelledAt']),
     isDemo: isDemo(order),
-    items: (order.items || []).map(row => select(row, ['productId', 'productName', 'spec', 'qty', 'price', 'packedQty', 'packingConfirmed', 'shortageExcluded', 'packingNote', 'unit', 'baseQty', 'taxBasis', 'taxRate'])),
+    items: (order.items || []).map(row => select(row, ['productId', 'productName', 'spec', 'qty', 'price', 'packedQty', 'packingConfirmed', 'shortageExcluded', 'shortageQty', 'packingNote', 'unit', 'baseQty', 'taxBasis', 'taxRate'])),
   });
   for (const document of state.documents || []) add('document', document.id, document.title || document.number || document.id, {
     ...select(document, ['id', 'title', 'type', 'date', 'customer', 'storeId', 'number', 'period', 'dueDate', 'paymentStatus', 'shipping', 'shippingTax', 'issuer']),

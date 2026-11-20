@@ -1,6 +1,7 @@
 import {mp, mj, me, t, tx, ta, setI18nText} from "../../i18n/index.js";
 import {businessRange,businessAnalytics} from '../../shared/overview-data.js';
 import {tokyoDate} from '../../shared/settlement-data.js';
+import {todayOrderWork} from '../../shared/daily-orders.js';
 
 export function createOverviewUI(ctx) {
   const {model,ui,escape:esc,money,icon,button,render,nav,modal,emptyState,closeOverlay=()=>{},toast=()=>{}}=ctx;
@@ -30,7 +31,11 @@ export function createOverviewUI(ctx) {
     const dates=ui.businessRange==='custom'?`<div class="business-custom-range"><label><span>${tx("开始日期")}</span><input class="input" type="date" id="business-from" ${ta("aria-label", "经营统计开始日期")} value="${selected.start}" max="${now()}" required></label><span class="business-date-separator">${tx("至")}</span><label><span>${tx("结束日期")}</span><input class="input" type="date" id="business-to" ${ta("aria-label", "经营统计结束日期")} value="${selected.end}" max="${now()}" required></label>${button(tx("应用"),'business-apply-range','secondary')}</div>`:'';
     const scopeBar=`<div class="business-scope"><div class="business-order-counts"><button class="text-button" data-action="business-orders">${tx("期间订单")} <strong>${analytics.orders.length}</strong> ${tx("笔 {0}", [icon('arrow')])}</button><span>${tx("已送达 {0} · 未完成 {1}", [current.count, analytics.orders.filter(order=>['pending','packing','ready','delivering'].includes(order.stage)).length])}</span></div>${(model.state.orders.some(order=>order.isDemo) ? `<label class="business-demo"><input id="business-demo" type="checkbox" ${ui.businessDemo?'checked':''}>${tx("含演示订单")}</label>` : '')}</div>`;
     const metrics=`<div class="business-period-caption"><span>${selected.start.replaceAll('-','/')} - ${selected.end.replaceAll('-','/')}<span class="business-compare-period">${tx("对比 {0} - {1}", [shortDate(selected.previousStart), shortDate(selected.previousEnd)])}</span></span><span>${tx("已送达订单 · 按配送日期 · 不含运费")}</span></div><section class="business-metrics" ${ta("aria-label", "经营指标")}>${metric('已送达货品金额',money(current.amount),comparison(current.amount,previous.amount,current.missing||previous.missing),'wallet')}${metric('已完成订单数',`${current.count}<small>${tx("笔")}</small>`,comparison(current.count,previous.count),'clipboard')}${metric('有成交门店数',`${current.stores}<small>${tx("家")}</small>`,comparison(current.stores,previous.stores),'store')}${metric('平均订单金额',!current.count?'—':current.average===null?'待确认':money(current.average),!current.count?`<span class="business-comparison">${tx("暂无已完成订单")}</span>`:!previous.count?`<span class="business-comparison">${tx("上一周期暂无成交")}</span>`:comparison(current.average,previous.average),'tag',current.average===null)}</section>${(current.missing ? `<p class="business-data-note">${tx("{0}{1} 项单价待确认，金额仅含已知部分，平均订单金额暂不计算。", [icon('alert'), current.missing])}</p>` : '')}`;
-    return `<div class="business-overview">${heading}${dates}${scopeBar}${metrics}${trend(analytics)}<div class="business-rankings">${storeTable(analytics)}${productTable(analytics)}</div></div>`;
+    return `<div class="business-overview">${heading}${todayWork()}${dates}${scopeBar}${metrics}${trend(analytics)}<div class="business-rankings">${storeTable(analytics)}${productTable(analytics)}</div></div>`;
+  }
+  function todayWork(){
+    const work=todayOrderWork(model.state.orders,now(),scope()),ready=model.reportHistoryReady!==false;
+    return `<section class="business-today" ${ta('aria-label','今日工作')}><div class="business-today-date"><strong>${tx('今日工作')}</strong><span>${now().replaceAll('-','/')} · ${tx('东京时间')}</span></div><button type="button" class="business-today-link" data-action="business-today-new" ${ready?'':'disabled'}><span>${tx('今日新单')}<small>${tx('按下单日期')}</small></span><strong>${ready?work.newOrders.length:'—'}</strong>${icon('arrow')}</button><button type="button" class="business-today-link" data-action="business-today-fulfillment" ${ready?'':'disabled'}><span>${tx('今日待履约')}<small>${tx('按配送日期')}</small></span><strong>${ready?work.fulfillmentOrders.length:'—'}</strong>${icon('arrow')}</button>${ready&&!work.fulfillmentOrders.length?`<span class="business-today-empty">${tx('今日暂无待履约订单')}</span>`:''}<button type="button" class="text-button" data-action="business-today-dates">${tx('查看其他日期')}</button></section>`;
   }
   function trend(analytics) {
     const quantity=ui.businessMetric==='count',buckets=analytics.buckets,values=buckets.map(row=>quantity?row.count:row.amount),max=Math.max(...values,0);
@@ -53,8 +58,8 @@ export function createOverviewUI(ctx) {
     return `<section class="section-card business-ranking"><div class="section-header"><div><h2 class="section-title">${tx("商品排行")}</h2><p>${tx("按已送达货品金额")}</p></div><button class="text-button" data-page="catalogue">${tx("全部商品 {0}", [icon('arrow')])}</button></div>${(!rows.length ? emptyState(tx("暂无商品成交"),tx("完成配送后显示商品销售情况。"),'box') : `<div class="table-scroll" tabindex="0"><div class="table-scroll-hint">${tx("↔ 左右滑动查看全部列")}</div><table><thead><tr><th>${tx("商品")}</th><th class="align-right">${tx("数量")}</th><th class="align-right">${tx("货品金额")}</th></tr></thead><tbody>${rows.map((row,index)=>`<tr><td><div class="business-product-name"><span class="business-rank">${String(index+1).padStart(2,'0')}</span><div><button class="product-name-link" data-action="price-info" data-id="${esc(row.product.id)}">${esc(row.product.name)}</button><span class="cell-secondary">${tx("{0} 笔订单", [row.count])}</span></div></div></td><td class="align-right business-quantities">${row.quantities.map(q=>`<span>${q.qty} ${esc(q.unit)}</span>`).join('')}</td><td class="align-right business-numeric">${money(row.amount)}${(row.missing ? `<span class="cell-secondary">${tx("部分单价待确认")}</span>` : '')}</td></tr>`).join('')}</tbody></table></div>`)}</section>`;
   }
   function orderList(title,orders) {
-    const stages={pending:'待配货',packing:'配货中',ready:'待配送',delivering:'配送中',delivered:'已送达'};
-    modal(title,`<div class="notification-list">${(orders.map(order=>`<div class="notification-row"><div><strong>${esc((model.getStore(order.storeId)?.name || order.storeId))}</strong><p>${esc(order.id)}${(order.isDemo ? tx(" · 演示") : '')} · ${esc(order.deliveryDate)} · ${(stages[order.stage] || esc(order.stage))}${(order.issue ? ' · '+esc(order.issue) : '')}</p></div>${button(tx("查看"),'order-detail','secondary',`data-id="${esc(order.id)}"`,'arrow')}</div>`).join('') || emptyState(tx("暂无订单"),'','clipboard'))}</div>`,button(tx("关闭"),'close','secondary'));
+    const stages={pending:'待配货',packing:'配货中',ready:'待配送',delivering:'配送中',delivered:'已送达',cancelled:'已撤销'};
+    modal(t(title),`<div class="notification-list">${(orders.map(order=>`<div class="notification-row"><div><strong>${esc((model.getStore(order.storeId)?.name || order.storeId))}</strong><p>${esc(order.id)}${(order.isDemo ? tx(" · 演示") : '')} · ${esc(order.deliveryDate)} · ${tx(stages[order.stage] || order.stage)}${(order.issue ? ' · '+esc(order.issue) : '')}</p></div>${button(tx(['pending','packing'].includes(order.stage)?'去配货':'查看'),'order-detail','secondary',`data-id="${esc(order.id)}"`,'arrow')}</div>`).join('') || emptyState(tx("暂无订单"),'','clipboard'))}</div>`,button(tx("关闭"),'close','secondary'));
   }
   function handleChange(input) {
     if(input.id!=='business-demo')return false;
@@ -64,7 +69,7 @@ export function createOverviewUI(ctx) {
     return true;
   }
   function handleAction(action,el) {
-    if(!['business-range','business-apply-range','business-metric','business-orders'].includes(action))return false;
+    if(!['business-range','business-apply-range','business-metric','business-orders','business-today-new','business-today-fulfillment','business-today-dates'].includes(action))return false;
     if(ui.role!=='admin')throw new Error('仅管理员可查看经营数据。');
     if(action==='business-range') {
       const previous=range(),next=el.dataset.range;
@@ -76,6 +81,9 @@ export function createOverviewUI(ctx) {
       businessRange('custom',start,end,now());ui.businessStart=start;ui.businessEnd=end;ui.businessRange='custom';saveURL();render();
     } else if(action==='business-metric') {ui.businessMetric=el.dataset.metric==='count'?'count':'amount';render();}
     else if(action==='business-orders') orderList('期间订单',businessAnalytics(model,range(),scope()).orders);
+    else if(action==='business-today-new') orderList('今日新单',todayOrderWork(model.state.orders,now(),scope()).newOrders);
+    else if(action==='business-today-fulfillment') orderList('今日待履约',todayOrderWork(model.state.orders,now(),scope()).fulfillmentOrders);
+    else if(action==='business-today-dates') nav('orders');
     return true;
   }
   function handleKeydown(event) {

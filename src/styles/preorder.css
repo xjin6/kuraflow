@@ -1,0 +1,30 @@
+.preorder-panel { min-width:0;font-size:13px; }
+.preorder-panel fieldset { border:0;padding:0;margin:0;min-width:0; }
+.preorder-toolbar { display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px; }
+.preorder-toolbar p,.preorder-help { margin:0;color:var(--ui-muted);font-size:12px;line-height:1.6; }
+.preorder-toolbar .btn { flex:none; }
+.preorder-table-wrap { overflow:auto;max-height:58vh;overscroll-behavior:contain; }
+.preorder-table { width:100%;border-collapse:collapse;font-size:12px; }
+.preorder-table th { padding:9px 7px;text-align:left;color:var(--ui-muted);font-weight:500; }
+.preorder-table td { padding:11px 7px;border-top:1px solid var(--ui-border);vertical-align:middle; }
+.preorder-table th:not(:first-child),.preorder-table td:not(:first-child) { text-align:right;white-space:nowrap; }
+.preorder-table strong,.preorder-table b { font-weight:550; }.preorder-table small { display:block;margin-top:4px;color:var(--ui-muted);line-height:1.5; }
+.preorder-empty { margin:26px 0;color:var(--ui-muted);text-align:center; }
+.preorder-product,.preorder-history-title { margin:0 0 12px;font-size:14px;font-weight:550; }
+.preorder-summary { display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:12px 0 18px; }
+.preorder-summary dt { color:var(--ui-muted);font-size:11px;margin-bottom:6px; }.preorder-summary dd { margin:0;font-size:14px;font-weight:550;font-variant-numeric:tabular-nums;overflow-wrap:anywhere; }
+.preorder-actions { display:flex;gap:8px;margin-bottom:20px; }
+.preorder-event-list { max-height:40vh;overflow:auto;overscroll-behavior:contain; }
+.preorder-event-list article { padding:11px 0;border-top:1px solid var(--ui-border); }
+.preorder-event-list article > div { display:flex;justify-content:space-between;gap:12px; }.preorder-event-list strong { font-weight:550; }
+.preorder-event-list small { display:block;margin-top:5px;color:var(--ui-muted);font-size:11px; }.preorder-event-list p { margin:6px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;line-height:1.6; }
+.preorder-form,.preorder-form label { display:grid;gap:8px;min-width:0; }.preorder-form { gap:16px; }
+.preorder-form label > span { color:var(--ui-muted);font-size:12px; }.preorder-form .input,.preorder-form .ui-select { width:100%;min-width:0; }
+.preorder-field-pair { display:grid;grid-template-columns:1fr 1fr;gap:12px; }
+.preorder-change-preview { display:grid;grid-template-columns:1fr auto;gap:8px;font-size:13px; }.preorder-change-preview strong { font-weight:550; }
+.preorder-error { color:#a13737;font-size:12px;line-height:1.6; }.preorder-notice { color:var(--ui-accent);font-size:12px; }
+.preorder-pending { display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px;padding:10px 0;font-size:12px;line-height:1.6; }.preorder-pending .btn { flex:none; }
+@media(max-width:600px){.preorder-summary{grid-template-columns:repeat(2,minmax(0,1fr));}.preorder-toolbar{align-items:flex-start;}.preorder-table th,.preorder-table td{padding-left:4px;padding-right:4px;}.preorder-table td:first-child{min-width:90px;}.preorder-pending{align-items:flex-start;flex-wrap:wrap;}.preorder-table .btn{padding-left:7px;padding-right:7px;}}
+
+.preorder-table .preorder-mobile-used { display:none; }.preorder-event-list small { overflow-wrap:anywhere; }
+@media(max-width:600px){.preorder-table th:nth-child(2),.preorder-table td:nth-child(2){display:none;}.preorder-table .preorder-mobile-used{display:block;}}

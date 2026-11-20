@@ -45,7 +45,22 @@
 .settlement-totals dd { margin:0; color:var(--ui-text); font:14px var(--font-data); }
 .settlement-note { color:var(--ui-muted); font-size:12px; margin:14px 0 0; text-align:right; }
 .order-detail-heading-actions { display:flex; gap:8px; margin-left:auto; }
+.settlement-profile-slot { min-height:36px; display:flex; align-items:stretch; gap:8px; flex-wrap:nowrap; }
+.settlement-profile-slot [data-action-placeholder] { visibility:hidden;pointer-events:none; }
+@media(max-width:600px){.settlement-profile-slot { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%; }.settlement-profile-slot .btn { min-width:0;white-space:normal; }}
+.settlement-payable-summary { margin:0 0 16px; }
+.settlement-payable-summary > div { display:flex; align-items:baseline; gap:12px; flex-wrap:wrap; }
+.settlement-payable-summary strong { color:var(--ui-text); font:550 18px var(--font-data); }
+.settlement-payable-summary span { color:var(--ui-muted); font-size:12px; }
+.settlement-payable-summary > div > span:first-child { color:var(--ui-text); font-size:13px; }
+.settlement-payable-summary p { margin:5px 0 0; color:var(--ui-muted); font-size:12px; }
+.document-profile-form { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px 16px; }
+.document-profile-form .field { min-width:0; margin:0; }
+.document-profile-wide { grid-column:1/-1; }
+.document-public-note { margin-top:16px; font-size:13px; }
+.document-public-note p { white-space:pre-wrap; overflow-wrap:anywhere; margin:6px 0 0; }
 @media(max-width:720px) {
+  .document-profile-form { grid-template-columns:1fr; }
   .settlement-filter { min-width:0; flex:1; }
   .settlement-toolbar { gap:12px; }
   .settlement-demo { min-height:24px; width:100%; margin:0; }

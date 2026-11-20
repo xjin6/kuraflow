@@ -12,7 +12,7 @@ const store = { role: 'store', accountRole: 'owner', tenantId: 'tenant-a', userI
 const sealId = '11111111-1111-4111-8111-111111111111';
 const otherSeal = '22222222-2222-4222-8222-222222222222';
 const sealUrl = '/api/images/' + sealId;
-const validIssuer = { name: '株式会社サンプル', address: '東京都千代田区 1-1', phone: '03-0000-0000', representative: '山田 太郎', sealUrl };
+const validIssuer = { name: '株式会社サンプル', address: '東京都千代田区 1-1', phone: '03-0000-0000', representative: '山田 太郎', registrationNumber: 'T1234567890123', sealUrl };
 
 class D1 {
   constructor() {
@@ -48,10 +48,10 @@ class D1 {
 
 test('document issuer reads only approved current-tenant fields for management and store', async () => {
   const db = new D1();
-  const expected = { version: 0, issuer: { name: 'Configured company', address: 'Original address', phone: 'original-phone', representative: 'Original contact' } };
+  const expected = { version: 0, issuerVersion: 0, issuer: { name: 'Configured company', address: 'Original address', phone: 'original-phone', representative: 'Original contact', registrationNumber: '' } };
   for (const principal of [owner, { ...owner, accountRole: 'member' }, store, { ...store, accountRole: 'member' }]) assert.deepEqual(await getDocumentProfile(db, principal), expected);
   assert.doesNotMatch(JSON.stringify(expected), /bank|cost|source|token|prices/);
-  assert.deepEqual(await getDocumentProfile(db, { ...owner, tenantId: 'tenant-b' }), { version: 0, issuer: { name: 'Tenant B', address: '', phone: '', representative: '' } });
+  assert.deepEqual(await getDocumentProfile(db, { ...owner, tenantId: 'tenant-b' }), { version: 0, issuerVersion: 0, issuer: { name: 'Tenant B', address: '', phone: '', representative: '', registrationNumber: '' } });
   db.sqlite.prepare('UPDATE tenants SET core_json=? WHERE id=?').run(JSON.stringify({ ...db.core, settings: { ...db.core.settings, issuer: { name: 'Document company', phone: '' } } }), 'tenant-a');
   assert.equal((await getDocumentProfile(db, owner)).issuer.name, 'Document company');
   assert.equal((await getDocumentProfile(db, store)).issuer.phone, '');
@@ -71,10 +71,10 @@ test('document profile permissions reject unauthenticated, platform, member writ
 test('owner saves issuer without changing company, pricing, private materials or another tenant', async () => {
   const db = new D1(), otherBefore = db.saved('tenant-b'), privateBefore = db.get('SELECT data_json FROM private_materials WHERE tenant_id=?', 'tenant-a');
   const result = await saveDocumentProfile(db, owner, { version: 0, issuer: validIssuer });
-  assert.deepEqual(result, { version: 1, issuer: validIssuer });
+  assert.deepEqual(result, { version: 1, issuerVersion: 1, issuer: validIssuer });
   assert.deepEqual(await getDocumentProfile(db, store), result);
   const saved = db.saved();
-  assert.deepEqual(saved, { ...db.core, settings: { ...db.core.settings, issuer: { bank: 'retained-bank', ...validIssuer } } });
+  assert.deepEqual(saved, { ...db.core, settings: { ...db.core.settings, issuerVersion: 1, issuer: { bank: 'retained-bank', ...validIssuer } } });
   assert.deepEqual(db.saved('tenant-b'), otherBefore);
   assert.deepEqual(db.get('SELECT data_json FROM private_materials WHERE tenant_id=?', 'tenant-a'), privateBefore);
   assert.equal(db.get('SELECT name FROM tenants WHERE id=?', 'tenant-a').name, 'Tenant A');
@@ -188,7 +188,7 @@ test('Worker document-profile routes enforce sessions, origin, JSON size and rol
   assert.equal((await call('owner', body, { 'Content-Type': 'text/plain' })).status, 415);
   assert.equal((await call('owner', { ...body, extra: 'x'.repeat(8500) })).status, 413);
   assert.equal((await call('owner', body)).status, 200);
-  assert.deepEqual(await (await call('store')).json(), { version: 1, issuer: validIssuer });
+  assert.deepEqual(await (await call('store')).json(), { version: 1, issuerVersion: 1, issuer: validIssuer });
   assert.equal((await call('owner', body)).status, 409);
 });
 
@@ -202,8 +202,8 @@ test('D1 runtime supports issuer persistence and rolls back a stale update batch
     for (const file of ['0001_business.sql', '0003_images.sql']) await db.exec(readFileSync(new URL('../../backend/migrations/' + file, import.meta.url), 'utf8').replace(/--[^\n]*/g, '').replace(/\s+/g, ' '));
     await db.prepare('INSERT INTO tenants(id,name,core_json) VALUES(?,?,?)').bind('tenant-a', 'Kitchen A', JSON.stringify({ stores: [{ id: 'store-a' }], settings: { currency: 'JPY' } })).run();
     const { sealUrl: ignored, ...issuer } = validIssuer;
-    assert.deepEqual(await saveDocumentProfile(db, owner, { version: 0, issuer }), { version: 1, issuer });
-    assert.deepEqual(await getDocumentProfile(db, store), { version: 1, issuer });
+    assert.deepEqual(await saveDocumentProfile(db, owner, { version: 0, issuer }), { version: 1, issuerVersion: 1, issuer });
+    assert.deepEqual(await getDocumentProfile(db, store), { version: 1, issuerVersion: 1, issuer });
     const racingDB = {
       prepare: sql => db.prepare(sql),
       async batch(statements) {
@@ -219,4 +219,29 @@ test('D1 runtime supports issuer persistence and rolls back a stale update batch
     assert.equal((await db.prepare('SELECT count(*) AS count FROM business_audit_log').first()).count, 1);
     assert.equal((await db.prepare('SELECT count(*) AS count FROM business_write_assertion').first()).count, 0);
   } finally { await runtime.dispose(); }
+});
+
+
+test('registration numbers normalize full-width input, remain tenant scoped and allow an explicit blank',async()=>{
+ const db=new D1();
+ const first=await saveDocumentProfile(db,owner,{version:0,issuer:{...validIssuer,registrationNumber:'ｔ１２３４５６７８９０１２３'}});
+ assert.equal(first.issuer.registrationNumber,'T1234567890123');assert.equal((await getDocumentProfile(db,store)).issuer.registrationNumber,'T1234567890123');
+ assert.equal((await getDocumentProfile(db,{...owner,tenantId:'tenant-b'})).issuer.registrationNumber,'');
+ for(const value of ['1234567890123','T123','T12345678901234','T123456789012X',123,null]){
+  if(value===null)continue;
+  await assert.rejects(saveDocumentProfile(db,owner,{version:1,issuer:{...validIssuer,registrationNumber:value}}),{status:400});
+ }
+ const cleared=await saveDocumentProfile(db,owner,{version:1,issuer:{...validIssuer,registrationNumber:''}});assert.equal(cleared.issuer.registrationNumber,'');
+});
+
+
+test('issuer revision is independent of unrelated tenant edits and only advances with a committed profile save',async()=>{
+ const db=new D1();
+ assert.equal((await getDocumentProfile(db,owner)).issuerVersion,0);
+ const first=await saveDocumentProfile(db,owner,{version:0,issuer:validIssuer});assert.equal(first.issuerVersion,1);
+ db.sqlite.prepare("UPDATE tenants SET revision=revision+5 WHERE id='tenant-a'").run();
+ const current=await getDocumentProfile(db,owner);assert.equal(current.version,6);assert.equal(current.issuerVersion,1);
+ await assert.rejects(saveDocumentProfile(db,owner,{version:1,issuer:validIssuer}),{code:'DOCUMENT_PROFILE_CONFLICT'});assert.equal(db.saved().settings.issuerVersion,1);
+ const next=await saveDocumentProfile(db,owner,{version:6,issuer:{...validIssuer,phone:'updated-phone'}});assert.deepEqual({version:next.version,issuerVersion:next.issuerVersion},{version:7,issuerVersion:2});
+ assert.equal(db.saved().settings.issuerVersion,2);assert.equal((await getDocumentProfile(db,store)).issuerVersion,2);assert.equal((await getDocumentProfile(db,{...owner,tenantId:'tenant-b'})).issuerVersion,0);
 });

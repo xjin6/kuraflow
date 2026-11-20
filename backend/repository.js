@@ -1,8 +1,10 @@
+import {getDocumentProfile} from './document-profile.js';
+import {publicDocumentIssuer} from '../src/shared/document-issuer.js';
 import { KitchenModel, SALE_UNIT_OPTIONS } from '../src/shared/data.js';
 import { resolveJapanAddress } from '../src/shared/japan-addresses.js';
 import { deriveNotificationEvents } from '../src/shared/notification-domain.js';
 import { notificationStatements } from './notifications.js';
-import { isDocumentTemplate } from '../src/shared/document-templates.js';
+import { isDocumentTemplate, orderDocumentRoundingPolicy, CURRENT_DOCUMENT_ROUNDING_POLICY } from '../src/shared/document-templates.js';
 import { storeDeliveryDeadline } from '../src/shared/store-order-policy.js';
 
 const MAX_ACTIVE_ORDERS = 1000;
@@ -12,10 +14,10 @@ const MAX_DOCUMENTS = 1000;
 const MAX_HISTORY = 200;
 const COMMANDS = new Set([
   'updateManualTask','reorderManualTasks','setProductCost','enableUnlimitedStock','createQuotePlan','deleteQuotePlan','restoreQuotePlan','renameQuotePlan','setQuotePlanPrice','setQuotePlanProductAvailability','setStoreQuotePlan','setQuotePlanMembers',
-  'applyAttachmentRows', 'createDispatchOrder',
+  'applyAttachmentRows', 'createDispatchOrder','createPreorderLedger','adjustPreorderLedger','redeemPreorderLedger',
   'setWarehouseStock', 'setStoreAllocation', 'setStoreUnitAllocation',
   'setPrice', 'setUnitQuote', 'setSaleUnits', 'setSaleUnitEquations', 'setWarehouseUnitStock', 'addProduct', 'deleteProduct', 'restoreProduct', 'addStore', 'updateStore', 'deleteStore',
-  'submitOrder', 'updateStoreOrder', 'cancelStoreOrder', 'setStage', 'packLine', 'confirmPackLine', 'setPackLineDone', 'setPackingShortage', 'setPackingNote', 'resolvePackingIssue', 'remindOrder', 'recordIssue', 'resolveOrderIssue', 'confirmDelivery', 'setStock', 'importProducts',
+  'submitOrder', 'updateStoreOrder', 'cancelStoreOrder', 'setStage', 'packLine', 'confirmPackLine', 'setPackLineDone', 'setPackingShortage', 'setPackingShortfall', 'setOrderDocumentNote', 'setOrderDocumentTemplate', 'setPackingNote', 'resolvePackingIssue', 'remindOrder', 'recordIssue', 'resolveOrderIssue', 'confirmDelivery', 'setStock', 'importProducts',
   'purgeManualTask', 'addManualTask', 'setManualTaskDone', 'setManualTaskDueDate', 'deleteManualTask', 'restoreManualTask',
 ]);
 const STORE_COMMANDS = new Set(['submitOrder', 'updateStoreOrder', 'cancelStoreOrder', 'remindOrder', 'recordIssue', 'confirmDelivery']);
@@ -142,8 +144,11 @@ function safeQuote(quote = {}) {
 }
 
 function safeOrder(order) {
-  const result = select(order, ['id', 'storeId', 'storeName', 'date', 'deliveryDate', 'submittedAt', 'stage', 'isDemo', 'origin', 'note', 'departedAt', 'deliveredAt', 'receivedBy', 'issue', 'issueReportedAt', 'issueResolvedAt', 'shipping', 'shippingTax','editVersion','updatedAt','cancelledAt']);
-  result.items = (order.items || []).map(item => select(item, ['productId', 'productName', 'spec', 'qty', 'price', 'packedQty', 'packingConfirmed', 'packingVersion', 'shortageExcluded', 'unit', 'baseQty', 'perBase', 'taxBasis', 'taxRate', 'quoteKind']));
+  const result = select(order, ['id', 'storeId', 'storeName', 'date', 'deliveryDate', 'submittedAt', 'stage', 'isDemo', 'origin', 'note', 'departedAt', 'deliveredAt', 'receivedBy', 'documentNote', 'documentIssuer', 'issue', 'issueReportedAt', 'issueResolvedAt', 'shipping', 'shippingTax','editVersion','updatedAt','cancelledAt']);
+  if(order.documentIssuer?.issuer)result.documentIssuer={version:order.documentIssuer.version??0,issuer:publicDocumentIssuer(order.documentIssuer.issuer)};else delete result.documentIssuer;
+  result.documentTemplate=isDocumentTemplate(order.documentTemplate)?order.documentTemplate:isDocumentTemplate(order.entrySource?.documentTemplate)?order.entrySource.documentTemplate:'general';
+  result.documentRoundingPolicy=orderDocumentRoundingPolicy(order);
+  result.items = (order.items || []).map(item => select(item, ['productId', 'productName', 'spec', 'category', 'qty', 'price', 'packedQty', 'packingConfirmed', 'packingVersion', 'shortageExcluded', 'shortageQty', 'unit', 'baseQty', 'perBase', 'taxBasis', 'taxRate', 'quoteKind']));
   return result;
 }
 
@@ -273,6 +278,15 @@ function validateCommand(principal, command) {
   if(command.type==='reorderManualTasks'){if(command.args.length!==2||!Array.isArray(command.args[0])||command.args[0].length>1000)reject('待办顺序不正确。');command.args[0].forEach(id=>identifier(id,'待办'));versionAt(1);}
   if(command.type==='setProductCost'){if(command.args.length!==3)reject('成本价参数不正确。');identifier(command.args[0],'商品');versionAt(2);}
   if(command.type==='enableUnlimitedStock'){if(command.args.length!==1)reject('库存参数不正确。');identifier(command.args[0],'商品');}
+  if(command.type==='createPreorderLedger'){
+    if(command.args.length!==1)reject('预购台账参数不正确。');const value=command.args[0];plainObject(value,'预购台账');
+    if(Object.keys(value).some(k=>!['storeId','productId','unit','totalQty','reason'].includes(k)))reject('预购台账字段不正确。');identifier(value.storeId,'门店');identifier(value.productId,'商品');textField(value.unit,'单位',20,true);textField(value.reason,'备注',1000);
+  }
+  if(['adjustPreorderLedger','redeemPreorderLedger'].includes(command.type)){
+    if(command.args.length!==3)reject('预购台账参数不正确。');identifier(command.args[0],'台账');plainObject(command.args[1],'数量记录');versionAt(2);
+    if(command.type==='adjustPreorderLedger'){if(Object.keys(command.args[1]).some(k=>!['quantity','reason'].includes(k)))reject('预购台账字段不正确。');textField(command.args[1].reason,'调整原因',1000,true);}
+    else{if(Object.keys(command.args[1]).some(k=>!['orderId','lineIndex'].includes(k)))reject('预购台账字段不正确。');identifier(command.args[1].orderId,'订单');if(!Number.isSafeInteger(command.args[1].lineIndex)||command.args[1].lineIndex<0)reject('请选择有效的订单商品行。');}
+  }
   if(command.type==='createQuotePlan'){if(command.args.length!==1)reject('方案参数不正确。');textField(command.args[0],'方案名称',40,true);}
   if(['deleteQuotePlan','restoreQuotePlan'].includes(command.type)){if(command.args.length!==2)reject('方案参数不正确。');identifier(command.args[0],'方案');versionAt(1);}
   if(command.type==='renameQuotePlan'){if(command.args.length!==3)reject('方案参数不正确。');identifier(command.args[0],'方案');textField(command.args[1],'方案名称',40,true);versionAt(2);}
@@ -327,6 +341,12 @@ function validateCommand(principal, command) {
       if (command.args.length === 4 && !['shortage', 'other'].includes(command.args[3])) reject('请选择有效的配货备注类型。');
     }
   }
+  if(command.type==='setPackingShortfall'){
+    if(command.args.length!==4)reject('缺货操作参数不正确。');identifier(command.args[0],'订单');identifier(command.args[1],'商品');versionAt(3);
+    if(!['number','string'].includes(typeof command.args[2])||String(command.args[2]).trim()===''||!Number.isFinite(Number(command.args[2]))||Number(command.args[2])<0)reject('请填写有效的缺货数量。');
+  }
+  if(command.type==='setOrderDocumentTemplate'){if(command.args.length!==3||!isDocumentTemplate(command.args[1]))reject('请选择有效的纳品书模板。');identifier(command.args[0],'订单');versionAt(2);}
+  if(command.type==='setOrderDocumentNote'){if(command.args.length!==3)reject('单据备注参数不正确。');identifier(command.args[0],'订单');textField(command.args[1],'单据备注',1000);versionAt(2);}
   if(command.type==='setPackingShortage'){
     if(command.args.length!==4||typeof command.args[2]!=='boolean'||!Number.isSafeInteger(command.args[3])||command.args[3]<0)reject('缺货操作参数不正确。');
     identifier(command.args[0],'订单');identifier(command.args[1],'商品');
@@ -365,7 +385,10 @@ function validateCommand(principal, command) {
     if(dispatch?command.args.length!==6:command.args.length>5)reject('订单操作参数不正确。');
     if(dispatch){
       const source=command.args[5];plainObject(source,'原始内容');
-      if(Object.keys(source).some(k=>!['text','sources','attachments','documentTemplate','priceOverrides','nameOverrides'].includes(k)))reject('原始内容格式不正确。');
+      if(Object.keys(source).some(k=>!['text','sources','attachments','documentTemplate','priceOverrides','nameOverrides','documentNote','entryMode','excludedRows'].includes(k)))reject('原始内容格式不正确。');
+      if(source.documentNote!==undefined)textField(source.documentNote,'单据备注',1000);
+      if(source.entryMode!==undefined&&!['pending','ready'].includes(source.entryMode))reject('请选择有效的录入方式。');
+      if(source.excludedRows!==undefined&&(!Array.isArray(source.excludedRows)||source.excludedRows.length>100))reject('排除明细格式不正确。');
       if(source.nameOverrides!==undefined){plainObject(source.nameOverrides,'本次品名');if(Object.keys(source.nameOverrides).length>100)reject('货品数量过多。');}
       if(source.priceOverrides!==undefined){plainObject(source.priceOverrides,'本次单价');if(Object.keys(source.priceOverrides).length>100)reject('报价数量过多。');}
       if(source.documentTemplate!==undefined&&!isDocumentTemplate(source.documentTemplate))reject('请选择有效的纳品书模板。');
@@ -459,6 +482,7 @@ function assertExpectedQuotes(model, args, expectedQuotes) {
 }
 
 function applyCommand(model, principal, command) {
+  model.mutationActor=principal.userId;
   const args = clone(command.args);
   if(command.type==='applyAttachmentRows') {
     const rows=args[0].map(row=>{
@@ -489,9 +513,9 @@ function applyCommand(model, principal, command) {
         address:[divisions.prefecture,divisions.municipality,divisions.ward,(value.addressDetail || '').trim()].filter(Boolean).join('') });
     }
   }
-  if (['setStage', 'packLine', 'confirmPackLine', 'setPackLineDone', 'setPackingShortage', 'setPackingNote', 'resolvePackingIssue', 'remindOrder', 'recordIssue', 'resolveOrderIssue', 'confirmDelivery'].includes(command.type)) {
+  if (['setStage', 'packLine', 'confirmPackLine', 'setPackLineDone', 'setPackingShortage', 'setPackingShortfall', 'setOrderDocumentNote', 'setOrderDocumentTemplate', 'setPackingNote', 'resolvePackingIssue', 'remindOrder', 'recordIssue', 'resolveOrderIssue', 'confirmDelivery'].includes(command.type)) {
     const order=assertOrderAccess(model,principal,args[0]);
-    if(['setStage','packLine','confirmPackLine','setPackLineDone','setPackingShortage','setPackingNote','resolvePackingIssue'].includes(command.type)&&((order.editVersion||0)>0||command.expectedOrderVersion!==undefined)&&command.expectedOrderVersion!==(order.editVersion||0))reject('订单商品已修改，请刷新并重新核对配货。',409,'ORDER_CHANGED');
+    if(['setStage','packLine','confirmPackLine','setPackLineDone','setPackingShortage','setPackingShortfall','confirmDelivery','setPackingNote','resolvePackingIssue'].includes(command.type)&&((order.editVersion||0)>0||command.expectedOrderVersion!==undefined)&&command.expectedOrderVersion!==(order.editVersion||0))reject('订单商品已修改，请刷新并重新核对配货。',409,'ORDER_CHANGED');
   }
   if(['updateStoreOrder','cancelStoreOrder'].includes(command.type)) {
     const order=assertOrderAccess(model,principal,args[0]);
@@ -520,6 +544,9 @@ function applyCommand(model, principal, command) {
     if (model.state.orders.filter(order => !['delivered','cancelled'].includes(order.stage)).length >= MAX_ACTIVE_ORDERS) reject('未完成订单已达上限，请联系管理员处理。', 409, 'ACTIVE_ORDER_LIMIT');
     const order = model[command.type](...args);
     order.id = `CK-${tokyoToday().replaceAll('-', '')}-${crypto.randomUUID().slice(0, 8).toUpperCase()}`;
+    // This marker is assigned only on creation; client payloads and ordinary
+    // re-exports cannot upgrade historical records to a new rounding policy.
+    order.documentRoundingPolicy = CURRENT_DOCUMENT_ROUNDING_POLICY;
     order.date = tokyoToday();
     order.origin = command.type==='createDispatchOrder'?'assisted_entry':'cloud';
     order.isDemo = false;
@@ -540,17 +567,18 @@ function applyCommand(model, principal, command) {
     return args[0].map(product => applyCommand(model, principal, { type: 'addProduct', args: [product] }));
   }
   if (command.type === 'confirmDelivery') {
-    textField(args[1], '签收人', 120, true);
+    textField(args[1], '签收人', 120);
     const current = assertOrderAccess(model, principal, args[0]);
     if (current.stage === 'delivered') {
-      if (current.receivedBy === args[1].trim()) return current;
+      if (!String(args[1]||'').trim()||current.receivedBy === args[1].trim()) return current;
       reject('订单已签收，不能修改签收人。', 409, 'ALREADY_DELIVERED');
     }
     const order = model.setStage(args[0], 'delivered');
-    order.receivedBy = args[1].trim();
+    if(String(args[1]||'').trim())order.receivedBy = args[1].trim();
+    order.confirmedBy=principal.userId;
     return order;
   }
-  if(command.type==='setPackingShortage'){const order=model.setPackingShortage(...args);order.items.find(line=>line.productId===args[1]).shortageUpdatedBy=principal.userId;return order;}
+  if(['setPackingShortage','setPackingShortfall'].includes(command.type)){const order=model[command.type](...args);order.items.find(line=>line.productId===args[1]).shortageUpdatedBy=principal.userId;return order;}
   return model[command.type](...args);
 }
 
@@ -589,10 +617,17 @@ export async function executeCommand(db, principal, command, {expectedRevision,w
       return { result: projectResult(JSON.parse(prior.result_json), principal, command.type), ...snapshot, replayed: true };
     }
     const { state: previous, revision } = await loadState(db, principal.tenantId);
+    const historicalOrderId=command.type==='redeemPreorderLedger'?command.args[1].orderId:['setOrderDocumentNote','setOrderDocumentTemplate'].includes(command.type)?command.args[0]:null;
+    if(historicalOrderId&&!previous.orders.some(order=>order.id===historicalOrderId)){
+      const row=await db.prepare('SELECT data_json FROM orders WHERE tenant_id=? AND id=?').bind(principal.tenantId,historicalOrderId).first();
+      if(!row)reject('订单不存在。',404);previous.orders.push(JSON.parse(row.data_json));
+    }
+
     if (expectedRevision != null && revision !== expectedRevision) reject('业务资料已更新，请重新查询后再修改。',409,'WRITE_CONFLICT');
     if (principal.role === 'store' && !previous.stores.some(store => store.id === principal.storeId && !store.deletedAt)) reject('门店账号未关联有效门店。', 403, 'STORE_NOT_FOUND');
     const next = clone(previous);
     const model = modelFor(next);
+    if(['submitOrder','createDispatchOrder'].includes(command.type)){const profile=await getDocumentProfile(db,principal);model.documentIssuer={version:profile.issuerVersion||0,issuer:profile.issuer};}
     let cutoff=null;
     const storeOperation=principal.role==='store'&&command.type==='submitOrder';
     if(storeOperation){

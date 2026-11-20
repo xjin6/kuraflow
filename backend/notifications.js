@@ -1,4 +1,4 @@
-import { notificationCurrentStatus } from '../src/shared/notification-domain.js';
+import { notificationCurrentStatus, PACKING_SHORTFALL_BODY_KEY } from '../src/shared/notification-domain.js';
 import { getPortalFeaturePolicy } from './portal-features.js';
 import { listPlatformNotifications, markPlatformNotificationsRead } from './portal-notifications.js';
 
@@ -69,8 +69,15 @@ function countStatement(db, principal, includeDemo) {
 }
 
 function eventFromRow(row) {
+  let message=null;
+  if(row.kind==='packing_shortage'&&typeof row.body==='string'&&row.body.startsWith('{'))try{
+    const saved=JSON.parse(row.body);
+    if(saved.format==='packing-shortfall-v1'&&saved.bodyKey===PACKING_SHORTFALL_BODY_KEY&&typeof saved.body==='string'
+      &&Array.isArray(saved.bodyParams)&&saved.bodyParams.length===4&&saved.bodyParams.every(value=>typeof value==='string'||typeof value==='number'))message=saved;
+  }catch{/* Historical free-text notifications remain free text. */}
   return {
-    id: row.id, kind: row.kind, title: row.title, body: row.body,
+    id: row.id, kind: row.kind, title: row.title, body: message?.body??row.body,
+    ...(message?{bodyKey:message.bodyKey,bodyParams:message.bodyParams}:{}),
     targetType: row.target_type, targetId: row.target_id,
     ...(row.order_id ? { orderId: row.order_id } : {}),
     ...(row.product_id ? { productId: row.product_id } : {}),
@@ -87,7 +94,15 @@ export async function listNotifications(database, principal, params = new URLSea
   await notificationPolicy(db, principal);
   if (principal.role === 'platform') return listPlatformNotifications(db, principal, { filter, before });
   const scope = eventScope(principal, includeDemo);
-  const [pageResult, countResult, latestResult, tenantResult] = await db.batch([
+  // Keep the chronological cursor intact. A separate unread priority lane makes
+  // a new order visible even when more than one page of progress arrived later.
+  const attentionStatement=principal.role==='admin'&&!before?db.prepare(`SELECT e.*, 0 AS is_read FROM notification_events e
+    WHERE ${scope.sql} AND e.kind IN ('order_submitted','order_updated','order_cancelled')
+      AND NOT EXISTS (SELECT 1 FROM notification_reads r WHERE r.tenant_id=e.tenant_id AND r.event_id=e.id AND r.user_id=?)
+      AND EXISTS (SELECT 1 FROM orders work WHERE work.tenant_id=e.tenant_id AND work.id=e.target_id
+        AND (e.kind='order_cancelled' OR work.stage IN ('pending','packing')))
+    ORDER BY e.id DESC LIMIT ?`).bind(...scope.params,principal.userId,PAGE_SIZE):null;
+  const [pageResult, countResult, latestResult, tenantResult, attentionResult={results:[]}] = await db.batch([
     db.prepare(`SELECT e.*, r.event_id IS NOT NULL AS is_read FROM notification_events e
       LEFT JOIN notification_reads r ON r.tenant_id = e.tenant_id AND r.event_id = e.id AND r.user_id = ?
       WHERE ${scope.sql}
@@ -97,13 +112,15 @@ export async function listNotifications(database, principal, params = new URLSea
     countStatement(db, principal, includeDemo),
     db.prepare(`SELECT coalesce(max(e.id), 0) AS latest_id FROM notification_events e WHERE ${scope.sql}`)
       .bind(...scope.params),
-    db.prepare("SELECT json_extract(core_json, '$.inventory') AS inventory_json FROM tenants WHERE id = ?")
+    db.prepare("SELECT json_extract(core_json, '$.inventory') AS inventory_json, json_extract(core_json, '$.stores') AS stores_json FROM tenants WHERE id = ?")
       .bind(principal.tenantId),
+    ...(attentionStatement?[attentionStatement]:[]),
   ]);
   if (!tenantResult.results.length) fail('公司资料尚未初始化。', 404, 'TENANT_NOT_FOUND');
   const rows = pageResult.results.slice(0, PAGE_SIZE);
-  const orderIds = [...new Set(rows.map(row => row.order_id || (row.target_type === 'order' ? row.target_id : null)).filter(Boolean))];
-  const productIds = [...new Set(rows.map(row => row.product_id || (row.target_type === 'product' ? row.target_id : null)).filter(Boolean))];
+  const allRows=[...new Map([...rows,...attentionResult.results].map(row=>[row.id,row])).values()];
+  const orderIds = [...new Set(allRows.map(row => row.order_id || (row.target_type === 'order' ? row.target_id : null)).filter(Boolean))];
+  const productIds = [...new Set(allRows.map(row => row.product_id || (row.target_type === 'product' ? row.target_id : null)).filter(Boolean))];
   const [orders, products] = await db.batch([
     db.prepare(`SELECT data_json FROM orders WHERE tenant_id = ? AND id IN (SELECT value FROM json_each(?)) ${principal.role === 'store' ? 'AND store_id = ?' : ''}`)
       .bind(principal.tenantId, JSON.stringify(orderIds), ...(principal.role === 'store' ? [principal.storeId] : [])),
@@ -111,10 +128,11 @@ export async function listNotifications(database, principal, params = new URLSea
   ]);
   const current = {
     orders: orders.results.map(row => JSON.parse(row.data_json)),
+    stores: JSON.parse(tenantResult.results[0].stores_json || '[]'),
     products: products.results.map(row => JSON.parse(row.data_json)),
     inventory: JSON.parse(tenantResult.results[0].inventory_json || '{}'),
   };
-  const items = rows.map(row => {
+  const mappedItems = allRows.map(row => {
     const event = eventFromRow(row);
     if (principal.role === 'store') {
       const order = current.orders.find(item => item.id === event.targetId);
@@ -132,11 +150,13 @@ export async function listNotifications(database, principal, params = new URLSea
       };
     }
     const changedTitle={order_updated:'订单已修改',order_cancelled:'订单已撤销'}[event.kind],order=current.orders.find(item=>item.id===event.targetId);
-    return { ...event, ...(changedTitle&&order?{titleKey:changedTitle,bodyKey:'订单 {0} · 配送日期 {1}',bodyParams:[order.id,order.deliveryDate||order.date||'—']}:{}), currentStatus: notificationCurrentStatus(event, current) };
+    return { ...event, ...(order?{storeName:current.stores.find(store=>store.id===order.storeId)?.name||order.storeName||'',deliveryDate:order.deliveryDate||'',orderId:order.id}:{}), ...(changedTitle&&order?{titleKey:changedTitle,bodyKey:'订单 {0} · 配送日期 {1}',bodyParams:[order.id,order.deliveryDate||order.date||'—']}:{}), currentStatus: notificationCurrentStatus(event, current) };
   }).filter(Boolean);
   const hasMore = pageResult.results.length > PAGE_SIZE;
   return {
-    items, unreadCount: countResult.results[0].unread_count,
+    items: rows.map(row=>mappedItems.find(item=>item.id===row.id)).filter(Boolean),
+    ...(principal.role==='admin'?{attentionItems:attentionResult.results.map(row=>mappedItems.find(item=>item.id===row.id)).filter(Boolean)}:{}),
+    unreadCount: countResult.results[0].unread_count,
     latestId: latestResult.results[0].latest_id,
     hasMore, nextCursor: hasMore ? rows.at(-1).id : null,
   };
@@ -188,6 +208,9 @@ export async function markNotificationsRead(database, principal, body) {
 /** Appended to the same transaction as the business command and idempotency key. */
 export function notificationStatements(db, tenantId, events) {
   if (!events.length) return [];
+  // Store the event-time quantities in the existing body column. Later edits
+  // must not rewrite this historical message from the current order line.
+  const encoded=events.map(event=>event.bodyKey===PACKING_SHORTFALL_BODY_KEY?{...event,body:JSON.stringify({format:'packing-shortfall-v1',body:event.body,bodyKey:event.bodyKey,bodyParams:event.bodyParams})}:event);
   return [db.prepare(`INSERT INTO notification_events
     (tenant_id, event_key, kind, title, body, target_type, target_id, order_id, product_id, is_demo, created_at, actor_name)
     SELECT ?, json_extract(value, '$.eventKey'), json_extract(value, '$.kind'), json_extract(value, '$.title'),
@@ -195,5 +218,5 @@ export function notificationStatements(db, tenantId, events) {
       json_extract(value, '$.orderId'), json_extract(value, '$.productId'),
       CASE WHEN json_extract(value, '$.isDemo') THEN 1 ELSE 0 END, json_extract(value, '$.createdAt'),
       coalesce(json_extract(value, '$.actorName'), '')
-    FROM json_each(?) WHERE 1 ON CONFLICT(tenant_id, event_key) DO NOTHING`).bind(tenantId, JSON.stringify(events))];
+    FROM json_each(?) WHERE 1 ON CONFLICT(tenant_id, event_key) DO NOTHING`).bind(tenantId, JSON.stringify(encoded))];
 }

@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {dailyOrderSummary,groupDailyOrders,filterDailyOrders} from '../src/shared/daily-orders.js';
+import {dailyOrderSummary,groupDailyOrders,filterDailyOrders,compareOrdersFIFO,todayOrderWork,nextPackingOrder} from '../src/shared/daily-orders.js';
 const model={getStore:id=>({id,name:'同名门店'}),getProduct:()=>({name:'当前商品',spec:'当前规格',unit:'KG'}),getUnitQuote:()=>assert.fail('never reprice history')};
 const line=(overrides={})=>({productId:'p1',productName:'下单时牛骨',spec:'15KG/箱',unit:'KG',perBase:1,qty:1,price:100,taxBasis:'exclusive',taxRate:.08,...overrides});
 const order=(id,overrides={})=>({id,storeId:'s1',deliveryDate:'2026-10-30',submittedAt:'2026-10-29T15:10:00Z',stage:'pending',shipping:0,shippingTax:0,items:[line()],...overrides});
@@ -23,6 +23,10 @@ test('store identity, delivery day and demo scope are strict grouping boundaries
 test('status and ID filters match complete groups, never partial daily quantities',()=>{
  const grouped=groupDailyOrders(model,[order('a'),order('b',{stage:'delivered'})]);
  for(const filter of [{status:'pending'},{query:'b'}]){const rows=filterDailyOrders(grouped,filter);assert.equal(rows.length,1);assert.equal(rows[0].orders.length,2);assert.equal(rows[0].amount,200);}
+});
+test('equivalent store spellings match without changing original names or truncating a day group',()=>{
+ const named={...model,getStore:id=>({id,name:'楊國福 黃金店'})},grouped=groupDailyOrders(named,[order('a'),order('b',{stage:'delivered'})]);
+ assert.equal(filterDailyOrders(grouped,{query:'杨国福'}).length,1);const result=filterDailyOrders(grouped,{query:'黄金'});assert.equal(result[0].orders.length,2);assert.equal(result[0].store.name,'楊國福 黃金店');
 });
 test('different order units and historical specifications stay separate; KG fractions remain exact',()=>{
  const result=dailyOrderSummary(model,[order('a',{items:[line({qty:.125})]}),order('b',{items:[line({qty:.25})]}),order('c',{items:[line({unit:'箱',qty:1,price:1500,perBase:1/15})]})]);
@@ -47,4 +51,33 @@ test('a complete history over 100 orders contributes to the same daily result',(
 test('excluded lines stay in history but never enter merged quantities or reuse the wrong conversion',()=>{
  const original=order('shortage',{items:[line({productId:'excluded',shortageExcluded:true,perBase:100,price:999}),line({productId:'present',perBase:2,price:100})]}),summary=dailyOrderSummary(model,[original]);
  assert.equal(original.items.length,2);assert.equal(summary.lines.length,1);assert.equal(summary.lines[0].productId,'present');assert.equal(summary.lines[0].perBase,2);assert.equal(summary.amount,100);assert.equal(summary.gross,108);
+});
+test('FIFO uses the oldest outstanding original, stable IDs and unknown timestamps last',()=>{
+ const rows=[order('late',{storeId:'s2',submittedAt:'2026-10-29T12:00:00Z'}),order('early',{storeId:'s1',submittedAt:'2026-10-29T09:00:00Z'}),order('append',{storeId:'s1',submittedAt:'2026-10-29T14:00:00Z'}),order('done',{storeId:'s2',stage:'delivered',submittedAt:'2026-10-29T07:00:00Z'}),order('unknown',{storeId:'s3',submittedAt:'',date:'2026-10-01'})];
+ const before=structuredClone(rows);assert.deepEqual(groupDailyOrders(model,rows).map(group=>group.store.id),['s1','s2','s3']);assert.deepEqual(rows.slice().sort(compareOrdersFIFO).map(row=>row.id),['done','early','late','append','unknown']);
+ assert.deepEqual([order('b'),order('a')].sort(compareOrdersFIFO).map(row=>row.id),['a','b']);assert.deepEqual(rows,before);
+});
+test('Tokyo new-order dates and fulfillment dates are independent, with demo scope explicit',()=>{
+ const rows=[order('yesterday-created',{deliveryDate:'2026-11-20',submittedAt:'2026-11-19T13:00:00Z'}),order('today-created',{deliveryDate:'2026-11-22',submittedAt:'2026-11-19T15:00:00Z'}),order('unknown',{deliveryDate:'2026-11-20',submittedAt:''}),order('delivered',{deliveryDate:'2026-11-20',submittedAt:'2026-11-19T15:00:00Z',stage:'delivered'}),order('demo',{deliveryDate:'2026-11-20',submittedAt:'2026-11-19T15:00:00Z',isDemo:true})];
+ const work=todayOrderWork(rows,'2026-11-20');assert.deepEqual(work.newOrders.map(row=>row.id),['delivered','today-created']);assert.deepEqual(work.fulfillmentOrders.map(row=>row.id),['yesterday-created','unknown']);
+ assert.equal(todayOrderWork(rows,'2026-11-20',{includeDemo:true}).newOrders.length,3);
+});
+test('next packing order only selects the same delivery day and demo scope',()=>{
+ const current=order('current',{stage:'ready'}),rows=[current,order('foreign-day',{deliveryDate:'2026-10-31'}),order('demo',{isDemo:true}),order('earliest',{storeId:'s2',submittedAt:'2026-10-28T15:00:00Z'}),order('later')];
+ assert.equal(nextPackingOrder(rows,current).id,'earliest');assert.equal(nextPackingOrder([current],current),null);
+});
+test('daily documents preserve saved issuer, public note sources and any split template',()=>{
+ const issuer={version:2,issuer:{name:'测试发行方',registrationNumber:'T1234567890123'}},rows=[order('a',{documentIssuer:issuer,documentNote:'客户公开备注',items:[line({packingNote:'内部秘密',category:'饮品'})]}),order('b',{documentIssuer:{issuer:{registrationNumber:'Ｔ１２３４５６７８９０１２３',name:' 测试发行方 ',phone:''},version:99},entrySource:{documentTemplate:'beverage-split'},items:[line({category:'其他'})]})];
+ const group=dailyOrderSummary(model,rows);assert.equal(group.issuerConflict,false);assert.equal(group.order.entrySource.documentTemplate,'beverage-split');assert.deepEqual(group.order.documentIssuer,issuer);assert.equal(group.order.documentNote,'a：客户公开备注');assert.doesNotMatch(group.order.documentNote,/内部秘密/);assert.equal(group.lines.length,2,'different saved category snapshots stay on their original sheets');
+ group.order.documentIssuer.issuer.name='只改视图';assert.equal(rows[0].documentIssuer.issuer.name,'测试发行方');
+});
+test('daily templates read the safe top-level field first and retain legacy compatibility',()=>{
+ assert.equal(dailyOrderSummary(model,[order('safe',{documentTemplate:'beverage-split'})]).order.entrySource.documentTemplate,'beverage-split');
+ assert.equal(dailyOrderSummary(model,[order('explicit',{documentTemplate:'general',entrySource:{documentTemplate:'beverage-split'}})]).order.entrySource.documentTemplate,'general');
+ assert.equal(dailyOrderSummary(model,[order('legacy',{entrySource:{documentTemplate:'beverage-split'}})]).order.entrySource.documentTemplate,'beverage-split');
+});
+test('daily issuer conflicts never pick one historical issuer or replace missing history',()=>{
+ const a=order('a',{documentIssuer:{version:1,issuer:{name:'发行方 A'}}}),b=order('b',{documentIssuer:{version:2,issuer:{name:'发行方 B'}}});
+ for(const other of [b,order('unknown')]){const group=dailyOrderSummary(model,[a,other]);assert.equal(group.issuerConflict,true);assert.equal(group.order.documentIssuer,undefined);}
+ assert.equal(dailyOrderSummary(model,[order('a'),order('b')]).issuerConflict,false);
 });

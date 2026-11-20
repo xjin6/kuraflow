@@ -7,9 +7,10 @@ import {getIdentity} from '../../backend/accounts.js';
 import {hashToken} from '../../backend/auth.js';
 import {handleFlow} from '../../backend/flow-service.js';
 import {createAttachmentStore} from '../../backend/flow-attachments.js';
-import {dispatchCatalogue,normalizeDispatchDraft} from '../../src/shared/dispatch-order.js';
+import {dispatchCatalogue,normalizeDispatchDraft,dispatchTargetCandidates} from '../../src/shared/dispatch-order.js';
 import {KitchenModel} from '../../src/shared/data.js';
 import worker from '../../backend/worker.js';
+import {orderDocumentTemplate,documentRecords} from '../../src/shared/document-templates.js';
 import {orderSettlement} from '../../src/shared/settlement-data.js';
 let runtime,db;
 before(async()=>{runtime=new Miniflare(convertV4MiniflareOptions({workers:[{name:'dispatch-test',modules:true,script:'export default {fetch(){return new Response("ok")}}',compatibilityDate:'2026-10-08',d1Databases:{DB:'dispatch-test'}}]}));db=await runtime.getD1Database('DB');for(const name of (await readdir(new URL('../../backend/migrations/',import.meta.url))).filter(n=>n.endsWith('.sql')).sort())await db.exec((await readFile(new URL('../../backend/migrations/'+name,import.meta.url),'utf8')).replace(/--[^\n]*/g,'').replace(/\s+/g,' '));});
@@ -136,4 +137,60 @@ test('invalid or conflicting order names cannot alter inventory or create partia
 test('AI recognition cannot supply order-specific name or price overrides',()=>{
  const value=normalizeDispatchDraft({rows:[{source:'牛骨2箱',productId:'p1',unit:'箱',qty:2,reason:'',overrideName:'改掉目录',overridePrice:1}],warnings:[]},[{id:'p1',units:[{unit:'箱'}]}]);
  assert.equal(value.rows[0].overrideName,undefined);assert.equal(value.rows[0].overridePrice,undefined);
+});
+
+test('target suggestions are read-only, scoped to this kitchen, and require explicit dates with delivery evidence',async()=>{
+ const h=await fixture(),other=await fixture(),before=await h.read();
+ const response=await h.handle('recognize',{...h.base,storeId:'',targetsOnly:true,text:'未使用系统的门店\n配送 2026年11月25日\n2026-11-20 发送消息\n明天送牛骨2箱'}),data=await response.json();
+ assert.equal(response.status,200,JSON.stringify(data));assert.deepEqual(data.catalogue,[]);assert.deepEqual(data.draft.rows,[]);assert.deepEqual(data.targets.stores.map(row=>row.storeId),['s1']);assert.deepEqual(data.targets.dates.map(row=>row.deliveryDate),['2026-11-25']);assert.equal(data.targets.relativeDate,true);assert.match(data.targets.stores[0].evidence,/未使用系统的门店/);assert.deepEqual(await h.read(),before);assert.equal((await other.read()).orders.length,0);
+ const forged={...h.provider,chat:async opts=>opts.runTool('flow_prepare_dispatch',{rows:[],warnings:[],storeId:'foreign',deliveryDate:'2026-12-01',targetEvidence:[{source:'不存在的图片 · 图片 1',text:'另一门店 配送2026-12-01'}]})};
+ const rejected=await h.handle('recognize',{...h.base,storeId:'',targetsOnly:true,text:'只有明天，没有店名'},{provider:forged});const target=(await rejected.json()).targets;assert.deepEqual(target.stores,[]);assert.deepEqual(target.dates,[]);
+ assert.equal((await h.handle('recognize',{...h.base,storeId:'foreign',targetsOnly:true})).status,400);
+});
+test('excluded lines persist as internal source evidence without creating lines or reserving their stock',async()=>{
+ const h=await fixture(),body={...h.confirmation(),excludedRows:[{source:'橙汁3盒',productId:'p2',unit:'盒',qty:3,exclusionReason:'本次手动移出'}]};
+ const res=await h.handle('confirm',body),data=await res.json();assert.equal(res.status,200,JSON.stringify(data));assert.equal(data.result.items.length,1);assert.equal(data.result.entrySource.excludedRows[0].source,'橙汁3盒');assert.equal((await h.read()).inventory.p2,3);
+ const again=await h.handle('confirm',body);assert.equal((await again.json()).result.id,data.result.id);assert.equal((await h.read()).orders.length,1);
+ const store=await getState(db,{...h.principal,role:'store',storeId:'s1'});assert.equal(store.state.orders[0].entrySource,undefined);
+ const empty={...h.confirmation(),rows:[],expectedQuotes:{},excludedRows:body.excludedRows};assert.equal((await h.handle('confirm',empty)).status,400);
+ const malformed={...h.confirmation(),excludedRows:[{source:'x',exclusionReason:''}]};assert.equal((await h.handle('confirm',malformed)).status,400);assert.equal((await h.read()).orders.length,1);
+});
+test('ready entry requires a human request, retains a separate document note, and remains idempotent',async()=>{
+ const h=await fixture(),body={...h.confirmation(),entryMode:'ready',note:'配送备注',documentNote:'客户单据说明'};
+ const res=await h.handle('confirm',body),data=await res.json();assert.equal(res.status,200,JSON.stringify(data));assert.equal(data.result.stage,'ready');assert.equal(data.result.documentNote,'客户单据说明');assert.equal(data.result.note,'配送备注');assert.equal(data.result.items[0].packedQty,2);assert.equal((await h.read()).inventory.p1,70);
+ assert.equal((await h.handle('confirm',body)).status,200);assert.equal((await h.read()).orders.length,1);assert.equal((await h.read()).inventory.p1,70);
+ const invalid={...h.confirmation(),entryMode:'delivered'};assert.equal((await h.handle('confirm',invalid)).status,400);
+ const changed={...body,entryMode:'pending'};assert.equal((await h.handle('confirm',changed)).status,409);
+ const provider={...h.provider,chat:async opts=>opts.runTool('flow_prepare_dispatch',{rows:[{source:'牛骨2箱',productId:'p1',unit:'箱',qty:2,reason:''}],warnings:[],entryMode:'ready',documentNote:'不得自动写入'})};
+ const recognition=await h.handle('recognize',h.base,{provider}),recognized=await recognition.json();assert.equal(recognized.draft.entryMode,undefined);assert.equal(recognized.draft.documentNote,undefined);
+});
+
+test('image target evidence must cite an uploaded part and can only suggest known kitchen stores',async()=>{
+ const h=await fixture(),image={mimeType:'image/jpeg',data:btoa(String.fromCharCode(...[255,216,255,192,0,17,8,0,1,0,1,3,1,17,0,2,17,0,3,17,0,255,217]))},attachment={id:crypto.randomUUID(),name:'聊天截图.jpg',kind:'image',bytes:100,parts:[{label:'图片 1 · 分段 1/2',text:'',image}]};
+ await createAttachmentStore(h.env).put(h.principal,attachment);
+ const provider={...h.provider,chat:async opts=>opts.runTool('flow_prepare_dispatch',{rows:[],warnings:[],targetEvidence:[{source:'聊天截图.jpg · 图片 1 · 分段 1/2',text:'另一门店\n配送 2026-11-25'},{source:'其他人的文件 · 图片 1',text:'未使用系统的门店 配送2026-12-01'}]})};
+ const result=await h.handle('recognize',{...h.base,storeId:'',text:'',targetsOnly:true,attachments:[attachment]},{provider}),data=await result.json();assert.equal(result.status,200,JSON.stringify(data));assert.deepEqual(data.targets.stores.map(row=>row.storeId),['s2']);assert.deepEqual(data.targets.dates.map(row=>row.deliveryDate),['2026-11-25']);assert.equal(data.targets.stores[0].source,'聊天截图.jpg · 图片 1 · 分段 1/2');assert.equal((await h.read()).orders.length,0);
+});
+
+test('equivalent store spellings return separate evidenced candidates without rewriting names or choosing an ID',()=>{
+ const stores=[{id:'one',name:'楊國福'},{id:'two',name:'杨国福'},{id:'three',name:'黃金湯火'},{id:'deleted',name:'杨国福',deletedAt:'now'}];
+ const targets=dispatchTargetCandidates(stores,[{source:'订货文字',text:'杨国福和黄金汤火\n配送 2026-02-30\n2026-11-20 聊天时间\n明天需要两箱'}]);
+ assert.deepEqual(targets.stores.map(row=>row.storeId),['one','two','three']);assert.equal(targets.stores[0].evidence,'杨国福和黄金汤火');assert.deepEqual(targets.dates,[]);assert.equal(targets.relativeDate,true);assert.equal(stores[0].name,'楊國福');
+});
+
+test('changing a saved document template updates the existing versioned order and shared document grouping only',async()=>{
+ const h=await fixture(),created=await h.handle('confirm',{...h.confirmation([{source:'牛骨1KG',productId:'p1',unit:'KG',qty:1},{source:'橙汁2盒',productId:'p2',unit:'盒',qty:2}]),documentTemplate:'general'}),saved=(await created.json()).result,before=await h.read();
+ const command={type:'setOrderDocumentTemplate',args:[saved.id,'beverage-split',saved.editVersion||0],idempotencyKey:crypto.randomUUID()},updated=await executeCommand(db,h.principal,command);
+ assert.equal(updated.result.id,saved.id);assert.equal(updated.result.documentTemplate,'beverage-split');assert.equal(updated.result.entrySource.documentTemplate,'general');assert.equal(updated.result.editVersion,(saved.editVersion||0)+1);assert.equal(updated.result.stage,saved.stage);assert.deepEqual(updated.result.items,saved.items);
+ const after=await h.read();assert.equal(after.orders.length,1);assert.deepEqual(after.inventory,before.inventory);assert.deepEqual(after.prices,before.prices);const model=Object.create(KitchenModel.prototype);model.state=after;assert.equal(documentRecords(orderSettlement(model,after.orders[0]),orderDocumentTemplate(after.orders[0])).length,2);
+ const replay=await executeCommand(db,h.principal,command);assert.equal(replay.replayed,true);assert.equal(replay.result.editVersion,updated.result.editVersion);
+ await assert.rejects(executeCommand(db,h.principal,{...command,idempotencyKey:crypto.randomUUID(),args:[saved.id,'general',saved.editVersion||0]}),error=>error.status===409);
+ await assert.rejects(executeCommand(db,{...h.principal,role:'store',storeId:'s1'},{...command,idempotencyKey:crypto.randomUUID(),args:[saved.id,'general',updated.result.editVersion]}),error=>error.status===403);
+});
+
+test('message timestamps sharing a line with relative delivery text never become delivery-date suggestions',()=>{
+ const candidates=text=>dispatchTargetCandidates([{id:'s1',name:'杨国福'}],[{source:'聊天文字',text}]);
+ for(const source of ['2026-11-20 10:30 杨国福：明天配送牛骨2箱','2026-11-20 杨国福：明天配送牛骨2箱','配送通知 2026-11-20 10:30：明天送货','2026-11-20 10:30 delivery tomorrow']){const result=candidates(source);assert.deepEqual(result.dates,[],source);assert.equal(result.relativeDate,true,source);}
+ assert.deepEqual(candidates('2026-11-20 10:30 杨国福：配送日为2026-11-25').dates.map(row=>row.deliveryDate),['2026-11-25']);
+ for(const source of ['配送 2026-11-25 10:30','2026年11月25日配送','Delivery date: 2026-11-25','納品予定日：２０２６年１１月２５日','ngày giao hàng 2026-11-25'])assert.deepEqual(candidates(source).dates.map(row=>row.deliveryDate),['2026-11-25'],source);
 });

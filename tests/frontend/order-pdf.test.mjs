@@ -146,7 +146,7 @@ test('unknown price and tax remain explicitly unknown in emitted totals', async 
   assert.match(pdf.text, /確認済み小計/);
   assert.match(pdf.text, /単価未確定の明細は小計に含めていません/);
   assert.match(pdf.text, /税区分未確認/);
-  assert.match(pdf.text, /運賃未確認/);
+  assert.doesNotMatch(pdf.text, /運賃未確認/);
   assert.doesNotMatch(pdf.text, /¥0 -/);
 });
 test('one unknown tax line cannot hide confirmed 8 percent tax on other lines',async()=>{
@@ -202,7 +202,7 @@ test('a missing configured seal stops export rather than silently omitting it', 
   const requests = [];
   t.mock.method(globalThis, 'fetch', async (url, options) => { requests.push({ url, options }); return new Response(null, { status: 404 }); });
   await assert.rejects(createOrderPDF(makeRecord([item()], { issuer: { sealUrl } }), pdfOptions), /公章加载失败/);
-  assert.deepEqual(requests, [{ url: sealUrl, options: { credentials: 'same-origin', cache: 'no-store' } }]);
+  assert.equal(requests.length,1);assert.equal(requests[0].url,sealUrl);assert.equal(requests[0].options.credentials,'same-origin');assert.equal(requests[0].options.cache,'no-store');assert.ok(requests[0].options.signal instanceof AbortSignal);
 });
 
 test('an authorized synthetic seal is embedded; oversized or corrupt image responses fail', async t => {
@@ -220,4 +220,28 @@ test('explicit whole-line shortages are absent from PDF content and taxes; free-
  const record=makeRecord([item({productId:'missing',productName:'欠品除外テスト',shortageExcluded:true,price:9999}),item({productId:'deliver',productName:'配送対象テスト',packingNote:'缺货待补',price:100})]);
  assert.equal(record.lines.length,1);assert.equal(record.amount,200);assert.equal(record.tax,16);assert.equal(record.gross,216);
  const pdf=await inspectPdf(await createOrderPDF(record,pdfOptions));assert.doesNotMatch(pdf.text,/欠品除外テスト|9,999|9999/);assert.match(pdf.text,/配送対象テスト/);assert.equal(record.order.items[0].qty,2);
+});
+
+
+test('registration and explicit multiline public remarks appear without leaking internal notes',async()=>{
+ const note='首行客户说明\n第二行待确认\n'+('长备注内容'.repeat(160));
+ const record=makeRecord([item({packingNote:'内部库房操作不公开'})],{issuer:{registrationNumber:'T1234567890123'},order:{documentNote:note,packingNote:'内部整单配货不公开',shipping:null,shippingTax:null}});
+ const pdf=await inspectPdf(await createOrderPDF(record,pdfOptions));
+ assert.match(pdf.text,/登録番号：T1234567890123/);assert.match(pdf.text,/首行客户说明/);assert.match(pdf.text,/第二行待确认/);assert.equal([...pdf.text].filter(c=>c==='长').length,160);assert.doesNotMatch(pdf.text,/内部库房|内部整单|運賃未確認/);assert.ok(pdf.pages.length>1);
+ const blank=await inspectPdf(await createOrderPDF(makeRecord([item()]),pdfOptions));assert.doesNotMatch(blank.text,/登録番号|納品書備考/);
+});
+
+test('only the final PDF amount is rounded and a visible adjustment preserves line/tax precision',async()=>{
+ const record=makeRecord([item({qty:1,price:100.5,taxRate:0})],{order:{documentRoundingPolicy:'jpy-document-half-up-v1'}});const pdf=await inspectPdf(await createOrderPDF(record,pdfOptions));
+ assert.ok(pdf.runs.includes('100.5'));assert.match(pdf.text,/¥101 -/);assert.match(pdf.text,/端数調整/);assert.ok(pdf.runs.includes('0.5'));assert.equal(record.lines[0].price,100.5);assert.equal(record.lines[0].total,100.5);
+});
+
+
+test('historical PDF re-export retains its exact final amount without opting into a rounding policy',async()=>{
+ const record=makeRecord([item({qty:1,price:100.5,taxRate:0})]);const before=structuredClone(record);
+ const pdf=await inspectPdf(await createOrderPDF(record,pdfOptions));assert.match(pdf.text,/¥100.5 -/);assert.doesNotMatch(pdf.text,/端数調整/);assert.deepEqual(record,before);
+});
+
+test('mixed historical and new rounding policies cannot be rendered as one PDF',async()=>{
+ const record=makeRecord([item()]);record.roundingPolicyConflict=true;await assert.rejects(createOrderPDF(record,pdfOptions),/原单取整规则不同/);
 });

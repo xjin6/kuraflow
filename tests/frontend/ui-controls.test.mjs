@@ -13,6 +13,33 @@ function setup(t,html){
  const w=dom.window,d=w.document;w.eval(bundle);w.Controls.initSelectControls();return {w,d};
 }
 const selectHTML='<label>报价方案<select data-scope="pricing"><option value="a">通用报价</option><option value="b">饮品报价</option></select></label>';
+test('shared dropdown search keeps IME composition, focus and caret until the committed spelling is ready',async t=>{
+ const options='<option value="other">其他门店</option><option value="target">楊國福 京都店</option>'+Array.from({length:10},(_,i)=>`<option value="s${i}">测试门店 ${i}</option>`).join('');
+ const {w,d}=setup(t,`<label>门店<select>${options}</select></label>`),select=d.querySelector('select');let changes=0;select.addEventListener('change',()=>changes++);
+ d.querySelector('.ui-select-trigger').click();const field=d.querySelector('.ui-select-search input'),first=d.querySelector('[role="option"]');field.focus();field.dispatchEvent(new w.CompositionEvent('compositionstart',{bubbles:true}));field.value='yang';field.setSelectionRange(4,4);field.dispatchEvent(new w.InputEvent('input',{bubbles:true,isComposing:true}));
+ field.value='yangguofu';field.setSelectionRange(9,9);field.dispatchEvent(new w.InputEvent('input',{bubbles:true}));field.dispatchEvent(new w.KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));await tick();
+ assert.equal(d.querySelector('.ui-select-search input'),field);assert.equal(d.querySelector('[role="option"]'),first);assert.equal(d.querySelectorAll('[role="option"]').length,12);assert.equal(d.activeElement,field);assert.equal(field.selectionStart,9);assert.equal(select.value,'other');assert.equal(changes,0);
+ field.value='杨国福';field.setSelectionRange(3,3);field.dispatchEvent(new w.CompositionEvent('compositionend',{bubbles:true,data:'杨国福'}));field.dispatchEvent(new w.InputEvent('input',{bubbles:true,data:'杨国福'}));await tick();
+ assert.equal(d.querySelector('.ui-select-search input'),field);assert.equal(d.activeElement,field);assert.equal(field.selectionStart,3);assert.equal(d.querySelectorAll('[role="option"]').length,1);assert.equal(d.querySelector('[role="option"]').textContent,'楊國福 京都店');assert.equal(changes,0);
+ d.querySelector('[role="option"]').click();assert.equal(select.value,'target');assert.equal(changes,1);assert.equal(select.options[1].textContent,'楊國福 京都店');
+});
+
+test('dropdown metadata finds saved city and address without changing names or guessing an alias',async t=>{
+ const options='<option value="a" data-search-text="大阪府 大阪市 北区">同名门店</option><option value="b" data-search-text="京都府 京都市 南区 测试路1号">同名门店</option>'+Array.from({length:10},(_,i)=>`<option value="s${i}">测试门店 ${i}</option>`).join('');
+ const {w,d}=setup(t,`<label>门店<select>${options}</select></label>`),select=d.querySelector('select');d.querySelector('.ui-select-trigger').click();const search=d.querySelector('.ui-select-search input');search.value='京都';search.dispatchEvent(new w.InputEvent('input',{bubbles:true}));await tick();
+ assert.equal(d.querySelectorAll('[role="option"]').length,1);assert.equal(d.querySelector('[role="option"]').textContent,'同名门店');assert.equal(d.querySelector('[role="option"]').dataset.index,'1');assert.equal(select.value,'a');
+ search.value='测试路1号';search.dispatchEvent(new w.InputEvent('input',{bubbles:true}));assert.equal(d.querySelector('[role="option"]').dataset.index,'1');
+ search.value='未建档别名';search.dispatchEvent(new w.InputEvent('input',{bubbles:true}));assert.equal(d.querySelectorAll('[role="option"]').length,0);assert.equal(select.options[0].textContent,'同名门店');assert.equal(select.options[1].textContent,'同名门店');
+});
+
+test('closing a calendar consumes only that outside gesture and never focuses or clicks the covered search',async t=>{
+ const {w,d}=setup(t,'<label>日期<input type="date" value="2026-11-02"></label><input id="outside-search" type="search">'),search=d.querySelector('#outside-search');let clicks=0,focuses=0;search.addEventListener('click',()=>clicks++);search.addEventListener('focus',()=>focuses++);
+ const press=()=>{const event=new w.MouseEvent('pointerdown',{bubbles:true,cancelable:true,button:0});if(search.dispatchEvent(event))search.focus();return event;};const click=()=>{const event=new w.MouseEvent('click',{bubbles:true,cancelable:true,button:0});search.dispatchEvent(event);return event;};
+ d.querySelector('.ui-date-trigger').click();assert.ok(d.querySelector('.ui-calendar'));assert.equal(press().defaultPrevented,true);assert.equal(d.querySelector('.ui-calendar'),null);assert.equal(click().defaultPrevented,true);assert.equal(clicks,0);assert.equal(focuses,0);
+ assert.equal(press().defaultPrevented,false);assert.equal(click().defaultPrevented,false);assert.equal(clicks,1);assert.equal(focuses,1);assert.equal(d.activeElement,search);
+ // A cancelled touch may not emit a compatibility click after dismissal.
+ search.blur();d.querySelector('.ui-date-trigger').click();assert.equal(press().defaultPrevented,true);assert.equal(press().defaultPrevented,false);assert.equal(click().defaultPrevented,false);assert.equal(clicks,2);assert.equal(d.activeElement,search);
+});
 test('calendar adds async order badges without replacing the focused day or changing the selected date',async t=>{
  const {w,d}=setup(t,'<label>配送日期<input id="admin-date" type="date" value="2026-11-05"></label>');let resolve,calls=0;
  w.Controls.setCalendarDayCountsProvider(input=>input.id==='admin-date'?{key:'admin',load:()=>{calls++;return new Promise(done=>{resolve=done;});}}:null);

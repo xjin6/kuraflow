@@ -1,3 +1,4 @@
+import {deliveryQuantity,shortageQuantity} from './fulfillment.js';
 // Shared by the Worker and local preview. Events describe changes; reading an
 // event never changes its order, stock level, or outstanding work.
 const text = (value, limit = 1000) => String(value ?? '').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '').trim().slice(0, limit);
@@ -5,9 +6,10 @@ const rows = value => Array.isArray(value) ? value : [];
 const keyed = value => new Map(rows(value).map(row => [row.id, row]));
 const stageNames = { pending: '待配货', packing: '配货中', ready: '待配送', delivering: '配送中', delivered: '已送达', cancelled: '已撤销' };
 const stageRank = { pending: 0, packing: 1, ready: 2, delivering: 3, delivered: 4 };
+export const PACKING_SHORTFALL_BODY_KEY = '{0}：缺货 {1}，本次配送 {2} {3}';
 
 export function packingLineDone(line) {
-  return Number(line?.qty) > 0 && line.packedQty === line.qty && line.packingConfirmed !== false;
+  return deliveryQuantity(line)>0 && line.packedQty === deliveryQuantity(line) && line.packingConfirmed !== false;
 }
 
 export function isLegacyShortageNote(note) {
@@ -18,6 +20,7 @@ export function isLegacyShortageNote(note) {
 
 export function isPackingShortage(line) {
   if(line?.shortageExcluded===true)return true;
+  if(shortageQuantity(line)>0&&line?.packingIssue?.status!=='resolved')return true;
   if (line?.packingIssue && typeof line.packingIssue === 'object') {
     return line.packingIssue.type === 'shortage' && line.packingIssue.status === 'open';
   }
@@ -47,10 +50,11 @@ export function deriveNotificationEvents(beforeState, afterState, { eventKey = '
   if (!beforeState || !afterState) return [];
   const beforeOrders = keyed(beforeState.orders), stores = keyed(afterState.stores), products = keyed(afterState.products);
   const at = savedTime(now, new Date().toISOString()), events = [];
-  const push = ({ kind, title, body, order, product, createdAt }) => {
+  const push = ({ kind, title, body, bodyKey, bodyParams, order, product, createdAt }) => {
     const targetType = order ? 'order' : 'product', targetId = String(order?.id ?? product?.id ?? '');
     events.push({ eventKey: `${eventKey}:${kind}:${encodeURIComponent(targetId)}${order && product ? ':' + encodeURIComponent(product.id) : ''}`,
       kind, title: text(title, 120), body: text(body), targetType, targetId,
+      ...(bodyKey?{bodyKey,bodyParams}:{}),
       ...(order ? { orderId: order.id } : {}), ...(product ? { productId: product.id } : {}),
       isDemo: Boolean(order?.isDemo || (!order && product?.isDemo)), createdAt: savedTime(createdAt, at), actorName: text(actorName, 120) });
   };
@@ -70,10 +74,13 @@ export function deriveNotificationEvents(beforeState, afterState, { eventKey = '
     const oldLines = new Map(rows(old?.items).map(line => [line.productId, line]));
     for (const line of rows(order.items)) {
       const previous = oldLines.get(line.productId);
-      if (!isPackingShortage(line) || (isPackingShortage(previous) && Boolean(previous?.shortageExcluded)===Boolean(line.shortageExcluded) && text(previous?.packingNote) === text(line.packingNote))) continue;
+      if (!isPackingShortage(line) || (isPackingShortage(previous) && Boolean(previous?.shortageExcluded)===Boolean(line.shortageExcluded)
+        && shortageQuantity(previous)===shortageQuantity(line) && deliveryQuantity(previous)===deliveryQuantity(line) && text(previous?.packingNote) === text(line.packingNote))) continue;
       const currentProduct = products.get(line.productId);
       const product = { ...currentProduct, id:line.productId, name:line.productName || currentProduct?.name || line.productId };
-      push({ kind: 'packing_shortage', title: `${storeName}的配货记录了缺货`, body: `${product.name}：${line.shortageExcluded?'本次不配送':text(line.packingNote) || '待补货'}`,
+      const missing=shortageQuantity(line),partial=missing>0&&deliveryQuantity(line)>0,unit=line.unit||currentProduct?.unit||'';
+      push({ kind: 'packing_shortage', title: `${storeName}的配货记录了缺货`, body: partial?`${product.name}：缺货 ${missing}，本次配送 ${deliveryQuantity(line)} ${unit}`:`${product.name}：${line.shortageExcluded?'本次不配送':text(line.packingNote) || '缺货待处理'}`,
+        ...(partial?{bodyKey:PACKING_SHORTFALL_BODY_KEY,bodyParams:[product.name,missing,deliveryQuantity(line),unit]}:{}),
         order, product, createdAt: line.packingIssue?.updatedAt || line.packingIssue?.reportedAt });
     }
   }

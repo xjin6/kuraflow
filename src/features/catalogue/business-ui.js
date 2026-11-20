@@ -1,3 +1,4 @@
+import {matchesSearch} from '../../shared/search-text.js';
 import {mp, mj, me, t, tx, ta, setI18nText, getLocale} from "../../i18n/index.js";
 import { company, materialSummary, materialCosts, procurementAttachment } from '../../shared/business-data.js';
 import { SALE_UNIT_OPTIONS } from '../../shared/data.js';
@@ -12,7 +13,7 @@ export function createBusinessUI(ctx) {
   const quote = (p, storeId = activeStore().id) => { const q = ui.role === 'client' ? model.getUnitQuote(storeId,p.id,model.getCartUnit(p.id)) : model.getQuote(storeId,p.id); return { ...q, kind: q.kind === 'manual' ? '管理员设置' : q.kind === 'reference' ? '销售报价参考' : q.kind === 'unquoted' ? '尚待报价' : q.kind }; };
   const amount = (p, qty, storeId = activeStore().id) => quote(p, storeId).price === null ? t('待报价') : money(Math.round(qty * quote(p, storeId).price * 100) / 100);
   const catalogueProducts = () => ui.role === 'client' ? model.getOrderableProducts(activeStore().id) : model.getProducts();
-  const filtered = () => catalogueProducts().filter(p => (ui.category === '全部商品' || p.category === ui.category) && (p.name + p.spec + p.sku).toLowerCase().includes(ui.query.toLowerCase()));
+  const filtered = () => catalogueProducts().filter(p => (ui.category === '全部商品' || p.category === ui.category) && matchesSearch(ui.query,p.name,p.spec,p.sku));
   const chips = () => `<div class="category-chips">${['全部商品', ...catalogueProducts().map(p => p.category).filter((c, i, arr) => arr.indexOf(c) === i)].map(c => `<button class="chip ${ui.category === c ? 'active' : ''}" data-action="category" data-category="${esc(c)}">${tx(c)}</button>`).join('')}</div>`;
 
   function productCost(p) {
@@ -203,7 +204,7 @@ export function createBusinessUI(ctx) {
   function recycleBinPage() {
     const deleted = model.getDeletedProducts();
     const query = (ui.recycleQuery || '').trim().toLocaleLowerCase();
-    const list = deleted.filter(p => [p.name, p.spec, p.category, p.unit].join(' ').toLocaleLowerCase().includes(query));
+    const list = deleted.filter(p => matchesSearch(query,p.name,p.spec,p.category,p.unit));
     const deletedTime = value => new Date(value).toLocaleString(getLocale(), {
       timeZone: 'Asia/Tokyo', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
     });
@@ -253,7 +254,7 @@ export function createBusinessUI(ctx) {
   function preciseCost(value) { return value === null || value === undefined ? '待确认' : '¥' + new Intl.NumberFormat('ja-JP', { maximumFractionDigits: 6 }).format(value); }
   function costsPage() {
     const attachment = ui.costSource === 'attachment';
-    const list = (attachment ? procurementAttachment : materialCosts).filter(r => (r.name + r.spec).toLowerCase().includes(ui.query.toLowerCase()));
+    const list = (attachment ? procurementAttachment : materialCosts).filter(r => matchesSearch(ui.query,r.name,r.spec));
     const conflictCount = materialSummary.costConflicts.length;
     return ctx.managementHeading('products', 'costs', sourceLink(attachment ? 'materials/附件一：产品清单.pdf' : 'materials/每度商事产品成本价格表.xlsx', '打开原始成本资料')) +
       `<div class="cost-summary-grid">${ctx.statCard('成本表商品', materialCosts.length, '产品底价表 · 原始精度保留', 'box')}${ctx.statCard('采购清单商品', procurementAttachment.length, '采购未税与含税列分开展示', 'clipboard')}${ctx.statCard('成本差异待核对', conflictCount, '主表与来源记录不一致', 'alert', 'orange')}</div><section class="section-card"><div class="filter-bar"><div class="tabs"><button class="tab ${!attachment ? 'active' : ''}" data-action="cost-source" data-source="workbook">${tx("产品成本表")} <span>${materialCosts.length}</span></button><button class="tab ${attachment ? 'active' : ''}" data-action="cost-source" data-source="attachment">${tx("附件采购清单")} <span>${procurementAttachment.length}</span></button></div><label class="search-box">${icon('search')}<input id="cost-search" value="${esc(ui.query)}" ${ta("aria-label", "搜索采购成本")} ${ta("placeholder", "搜索品名或规格")}></label></div><div class="cost-table"><table><thead><tr><th>${tx("商品 / 规格")}</th><th>${tx("计价单位")}</th><th>${tx("采购未税参考")}</th><th>${(attachment ? tx("采购含税 / 税率") : tx("来源表原值"))}</th><th>${tx("出处")}</th><th>${tx("核对状态")}</th></tr></thead><tbody>${list.map(r => {

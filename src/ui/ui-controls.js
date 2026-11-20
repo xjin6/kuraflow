@@ -1,3 +1,5 @@
+import {matchesSearch} from '../shared/search-text.js';
+import {todayInTokyo} from '../shared/business-date.js';
 import {t, tx, ta, setI18nText, getLocale} from "../i18n/index.js";
 let selectInitialized=false,dateInitialized=false,calendarDayCountsProvider=null;
 export function setCalendarDayCountsProvider(provider){calendarDayCountsProvider=provider;}
@@ -114,7 +116,7 @@ export function initSelectControls() {
     const query = control.search?.value.trim().toLocaleLowerCase() || '';
     control.list.replaceChildren();
     [...control.select.options].forEach((option, index) => {
-      if (option.hidden || (!option.value && (option.disabled || control.select.required)) || !option.textContent.toLocaleLowerCase().includes(query)) return;
+      if (option.hidden || (!option.value && (option.disabled || control.select.required)) || !matchesSearch(query,option.textContent,option.dataset.searchText||'')) return;
       const item = document.createElement('div');
       item.className = 'ui-select-option';
       item.id = `${control.uid}-option-${index}`;
@@ -156,7 +158,10 @@ export function initSelectControls() {
       const search = document.createElement('input'); search.type = 'search'; setI18nText(search, () => t("搜索选项"), "placeholder");
       search.setAttribute('aria-label', t('搜索{0}',[control.label])); search.setAttribute('role', 'combobox');
       search.setAttribute('aria-controls', list.id); search.setAttribute('aria-expanded', 'true'); search.setAttribute('aria-autocomplete', 'list');
-      search.addEventListener('input', () => renderOptions(control));
+      control.composing=false;
+      search.addEventListener('compositionstart',()=>{control.composing=true;});
+      search.addEventListener('compositionend',()=>{control.composing=false;if(opened===control)renderOptions(control);});
+      search.addEventListener('input', event => {if(!control.composing&&!event.isComposing)renderOptions(control);});
       search.addEventListener('keydown', event => keydown(event, control));
       searchWrap.append(search); menu.append(searchWrap); control.search = search;
     }
@@ -189,7 +194,7 @@ export function initSelectControls() {
   }
 
   function keydown(event, control) {
-    if (event.isComposing || event.keyCode === 229) return;
+    if (control.composing || event.isComposing || event.keyCode === 229) return;
     const { key } = event;
     if (key === 'Escape' && opened === control) { event.preventDefault(); event.stopPropagation(); close(true); return; }
     if (key === 'Tab') {
@@ -298,10 +303,7 @@ export function initDateControls() {
     const date = new Date(year, month - 1, day, 12);
     return iso(date) === value ? date : null;
   };
-  const today = () => {
-    const parts = new Intl.DateTimeFormat('en', { timeZone: 'Asia/Tokyo', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date());
-    return ['year', 'month', 'day'].map(type => parts.find(part => part.type === type).value).join('-');
-  };
+  const today = todayInTokyo;
   const allowed = (control, value) => (!control.input.min || value >= control.input.min) && (!control.input.max || value <= control.input.max);
   const clamp = (control, value) => control.input.min && value < control.input.min ? control.input.min : control.input.max && value > control.input.max ? control.input.max : value;
   const dateLabel = value => {
@@ -541,7 +543,20 @@ export function initDateControls() {
   document.addEventListener('change', event => { if (controls.has(event.target)) sync(controls.get(event.target)); }, true);
   document.addEventListener('reset', () => queueMicrotask(() => controls.forEach(sync)));
   document.addEventListener('kuraflow:language-change',()=>{close();controls.forEach(sync);});
-  document.addEventListener('pointerdown', event => { if (opened && !opened.wrapper.contains(event.target) && !opened.menu.contains(event.target)) close(); }, true);
+  let dismissedTarget=null,dismissedAt=0;
+  document.addEventListener('pointerdown',event=>{
+    // A fresh gesture is intentional even if the dismissal gesture never
+    // produced a click (for example after a cancelled touch).
+    dismissedTarget=null;
+    if(opened&&!opened.wrapper.contains(event.target)&&!opened.menu.contains(event.target)){
+      dismissedTarget=event.target;dismissedAt=Date.now();
+      event.preventDefault();event.stopPropagation();close();
+    }
+  },true);
+  document.addEventListener('click',event=>{
+    if(dismissedTarget&&Date.now()-dismissedAt<700&&event.target===dismissedTarget){event.preventDefault();event.stopImmediatePropagation();}
+    dismissedTarget=null;
+  },true);
   document.addEventListener('focusin', event => { if (opened && !opened.wrapper.contains(event.target) && !opened.menu.contains(event.target)) close(); });
   document.addEventListener('click', event => {
     const label = event.target.closest('label'), control = controls.get(label?.control);

@@ -1,4 +1,7 @@
-import {deliveryItems} from '../shared/fulfillment.js';
+import {todayInTokyo,cartDateForVisit} from '../shared/business-date.js';
+import {deliveryItems,deliveryQuantity,shortageQuantity} from '../shared/fulfillment.js';
+import {compareOrdersFIFO,nextPackingOrder,orderSubmittedTime} from '../shared/daily-orders.js';
+import {matchesSearch} from '../shared/search-text.js';
 import {installPackingSwipe} from '../ui/packing-swipe.js';
 import {downloadFile} from '../ui/file-delivery.js';
 import {mp, mj, me, t, tx, ta, setI18nText, configureLanguage, languagePicker, translatedError, getLocale} from "../i18n/index.js";
@@ -11,9 +14,10 @@ import {createFlowUI} from '../features/flow/flow-ui.js';
 import {createNotificationsUI} from '../features/notifications/notifications-ui.js';
 import {createLocalNotifications} from '../features/notifications/local-notifications.js';
 import {isPackingShortage} from '../shared/notification-domain.js';
-import { KitchenModel, DEMO_DATE, money, STORAGE_KEY, isWeightUnit, categories as businessCategories, SALE_UNIT_OPTIONS } from '../shared/data.js';
+import { KitchenModel, money, STORAGE_KEY, isWeightUnit, categories as businessCategories, SALE_UNIT_OPTIONS } from '../shared/data.js';
 import { createBusinessUI } from '../features/catalogue/business-ui.js';
 import { createStoreUI } from '../features/stores/store-ui.js';
+import {createPreorderUI} from '../features/stores/preorder-ui.js';
 import { initSelectControls, setCalendarDayCountsProvider } from '../ui/ui-controls.js';
 import {createOrderCalendarProvider} from '../features/orders/order-calendar.js';
 import { createSearchInput } from '../ui/search-input.js';
@@ -63,7 +67,7 @@ function restoreClientDraft() {
   }
   previewDrafts.set(store.id, draft);
   try { sessionStorage.setItem(draftKey, JSON.stringify(draft)); } catch { /* In-memory drafts still work. */ }
-  Object.assign(model.state, { activeStoreId: store.id, cart: draft.cart || {}, cartUnits: draft.cartUnits || {}, cartNote: draft.cartNote || '', cartDeliveryDate: draft.cartDeliveryDate || '' });
+  Object.assign(model.state, { activeStoreId: store.id, cart: draft.cart || {}, cartUnits: draft.cartUnits || {}, cartNote: draft.cartNote || '', cartDeliveryDate: cartDateForVisit(draft) });
 }
 if (clientPortal) {
   const originalSave = model.save.bind(model);
@@ -80,7 +84,12 @@ if (clientPortal) {
   };
   restoreClientDraft();
 }
-const ui = { role: initialClient ? 'client' : 'admin', page: initialClient ? (['products','my-orders','my-statements','account','team'].includes(pageParams.get('page'))?pageParams.get('page'):'products') : (['overview','tasks','orders','dispatch','delivery','catalogue','stores','costs','documents','materials','team'].includes(pageParams.get('page')) ? (pageParams.get('page') === 'delivery' ? 'orders' : pageParams.get('page') === 'costs' ? 'catalogue' : pageParams.get('page')) : 'overview'), productTab: pageParams.get('page') === 'costs' || ['costs','pricing'].includes(pageParams.get('tab')) ? 'pricing' : 'inventory', storeTab: pageParams.get('tab') === 'quotes' ? 'quotes' : 'stores', date: /^\d{4}-\d{2}-\d{2}$/.test(pageParams.get('date') || '') ? pageParams.get('date') : DEMO_DATE, status: 'all', query: '', category: '全部商品', catalogueTrash: !initialClient && pageParams.get('recycle') === '1', recycleQuery: '', quoteStore: pageParams.get('store') || model.state.activeStoreId, mobile: false, orderId: !initialClient && ['orders', 'delivery'].includes(pageParams.get('page')) ? pageParams.get('order') : null };
+const ui = { role: initialClient ? 'client' : 'admin', page: initialClient ? (['products','my-orders','my-statements','account','team'].includes(pageParams.get('page'))?pageParams.get('page'):'products') : (['overview','tasks','orders','dispatch','delivery','catalogue','stores','costs','documents','materials','team'].includes(pageParams.get('page')) ? (pageParams.get('page') === 'delivery' ? 'orders' : pageParams.get('page') === 'costs' ? 'catalogue' : pageParams.get('page')) : 'overview'), productTab: pageParams.get('page') === 'costs' || ['costs','pricing'].includes(pageParams.get('tab')) ? 'pricing' : 'inventory', storeTab: pageParams.get('tab') === 'quotes' ? 'quotes' : 'stores', date: todayInTokyo(), status: 'all', query: '', category: '全部商品', catalogueTrash: !initialClient && pageParams.get('recycle') === '1', recycleQuery: '', quoteStore: pageParams.get('store') || model.state.activeStoreId, mobile: false, orderId: !initialClient && ['orders', 'delivery'].includes(pageParams.get('page')) ? pageParams.get('order') : null };
+// A date-only URL can be a restored browser tab/bookmark from weeks ago.
+// A specific order remains an intentional historical record, not a default filter.
+if(ui.orderId){const order=model.state.orders.find(order=>order.id===ui.orderId);if(order)ui.date=order.deliveryDate;}
+else if(pageParams.has('date')){const url=new URL(location.href);url.searchParams.delete('date');history.replaceState(null,'',url.pathname+url.search+url.hash);}
+if(initialClient){model.state.cartDeliveryDate=cartDateForVisit(model.state);model.save();}
 ui.orderView=pageParams.get('orderView')==='individual'?'individual':'daily';
 Object.assign(ui, { settlementStore:pageParams.get('page') === 'documents' ? pageParams.get('store') || '' : '', settlementMonth:pageParams.get('month') || '', settlementView:pageParams.get('tab') === 'monthly' ? 'monthly' : 'orders', settlementDemo:pageParams.get('demo') === '1' });
 Object.assign(ui, { businessRange:['week','month','custom'].includes(pageParams.get('range')) ? pageParams.get('range') : 'month', businessStart:pageParams.get('from') || '', businessEnd:pageParams.get('to') || '', businessMetric:'amount', taskTab:'manual', taskView:pageParams.get('view')==='list'?'list':'dates', quotePlanId:pageParams.get('plan')||'', taskFilters:{manual:pageParams.get('filter')||'all'}, businessDemo:['overview','tasks'].includes(pageParams.get('page')) && pageParams.has('demo') ? pageParams.get('demo') === '1' : !isCloud });
@@ -154,7 +163,7 @@ function syncAccountProfiles({account,organization}={}) {
 }
 function dateLabel(date) { return new Date(date + 'T12:00:00+09:00').toLocaleDateString(getLocale(), { month: 'long', day: 'numeric', weekday: 'long', timeZone: 'Asia/Tokyo' }); }
 function dailyOrders() { return model.state.orders.filter(o => o.deliveryDate === ui.date); }
-function linePacked(line) { return !line.shortageExcluded && line.packedQty === line.qty && line.packingConfirmed !== false; }
+function linePacked(line) { return !line.shortageExcluded && line.packedQty === deliveryQuantity(line) && line.packingConfirmed !== false; }
 function packedCount(order) { return deliveryItems(order).filter(linePacked).length; }
 function packedPercent(order) { return deliveryItems(order).length ? Math.round(packedCount(order) / deliveryItems(order).length * 100) : 0; }
 function quoteStore() { return model.getStores().find(store => store.id === ui.quoteStore) || model.getStores()[0]; }
@@ -195,7 +204,12 @@ function storeManagementPage() {
   return ui.storeTab === 'quotes' ? businessUI.cataloguePage() : storesPage();
 }
 function dateControl() { return `<label class="date-control"><input ${ta("aria-label", "配送日期")} type="date" id="admin-date" required value="${ui.date}"></label>`; }
-function filteredOrders() { return dailyOrders().filter(o => (ui.status === 'all' || o.stage === ui.status) && (model.getStore(o.storeId).name + o.id).toLowerCase().includes(ui.query.toLowerCase())); }
+function saveDateSelection(value) {
+  const url=new URL(location.href);url.searchParams.set('date',value);
+  const state=history.state?.kuraflowView?{...history.state,kuraflowView:{...history.state.kuraflowView,date:value}}:history.state;
+  history.replaceState(state,'',url.pathname+url.search+url.hash);
+}
+function filteredOrders() { return dailyOrders().filter(o => (ui.status === 'all' || o.stage === ui.status) && matchesSearch(ui.query,model.getStore(o.storeId).name,o.id)); }
 function shell() {
   const adminNav = [['overview', 'grid', '经营概览'], ['tasks', 'list', '待办事项'], ['orders', 'clipboard', '订单履约'], ['dispatch', 'edit', '开货纳品'], ['catalogue', 'tag', '商品管理'], ['stores', 'store', '门店管理'], ['documents', 'clipboard', '月结统计']];
   const clientNav = [['products', 'box', '我要订货'], ['my-orders', 'clipboard', '我的订单'], ['my-statements', 'wallet', '我的月结与统计'], ['account', 'store', '门店信息']];
@@ -296,14 +310,14 @@ function routePanel(orders) {
   const active = orders.filter(o => ['ready', 'delivering'].includes(o.stage)).slice(0, 3);
   return `<section class="section-card route-summary"><div class="section-header"><h2 class="section-title">${tx("配送动态")}</h2><span class="live-pill"><i></i>${tx("实时")}</span></div><div class="route-header"><span class="route-region">${tx("关西配送")}</span><strong>${orders.filter(o => o.stage === 'delivering').length}<small> ${tx("单配送中")}</small></strong></div><div class="route-stops">${(active.length ? active.map((o, i) => `<div class="route-stop"><div class="route-dot ${o.stage === 'delivering' ? 'active' : ''}">${i + 1}</div><div class="route-meta"><strong>${escape(model.getStore(o.storeId).name.replace('杨国福', ''))}</strong><span>${tx("{0} · {1} 种货品", [labels[o.stage], o.items.length])}</span></div><button class="icon-button" ${ta("aria-label", "查看{0}订单", [escape(model.getStore(o.storeId).name)])} data-action="order-detail" data-id="${o.id}">${icon('chevron')}</button></div>`).join('') : `<p class="muted-copy">${tx("目前没有待发出的订单。")}</p>`)}</div><div class="driver-card">${icon('truck')}<div><strong>${tx("配送流程")}</strong><span>${tx("配齐 → 出发 → 确认送达")}</span></div></div><div class="section-footer"><button class="text-button" data-page="orders">${tx("查看订单履约 {0}", [icon('arrow')])}</button></div></section>`;
 }
-function filterTabs(groups = null) { const cancelled=dailyOrders().filter(order=>order.stage==='cancelled').length;return `<div class="tabs">${[['all', '全部订单'], ...Object.entries(labels)].map(([stage, label]) => `<button class="tab ${ui.status === stage ? 'active' : ''}" data-action="filter-status" data-status="${stage}">${groups&&!['all','cancelled'].includes(stage)?tx('含{0}',[mp(label)]):tx(label)} <span>${groups?(stage==='cancelled'?cancelled:groups.filter(group=>stage==='all'||group.orders.some(order=>order.stage===stage)).length+(stage==='all'?cancelled:0)):dailyOrders().filter(o => stage === 'all' || o.stage === stage).length}</span></button>`).join('')}</div>`; }
+function filterTabs(groups = null) { const cancelled=dailyOrders().filter(order=>order.stage==='cancelled').length;return `<div class="tabs" role="tablist" ${ta("aria-label","订单状态")}>${[['all', '全部订单'], ...Object.entries(labels)].map(([stage, label]) => `<button type="button" class="tab ${ui.status === stage ? 'active' : ''}" role="tab" aria-selected="${ui.status===stage}" data-action="filter-status" data-status="${stage}">${tx(label)} <span>${groups?(stage==='cancelled'?cancelled:groups.filter(group=>stage==='all'||group.orders.some(order=>order.stage===stage)).length+(stage==='all'?cancelled:0)):dailyOrders().filter(o => stage === 'all' || o.stage === stage).length}</span></button>`).join('')}</div>`; }
 function ordersPage() {
   if(ui.orderView==='daily') {
     const groups=dailyOrdersUI.groups(dailyOrders()),visible=dailyOrdersUI.filter(groups,{status:ui.status,query:ui.query}),cancelled=filteredOrders().filter(order=>order.stage==='cancelled');
     return titleHeading(tx("订单履约"),'',dateControl()+button(tx("导出配货单"),'export','secondary','','download'))+
       `<section class="section-card fulfillment-workspace"><div class="order-list-modebar">${dailyOrdersUI.modeSwitch()}<span>${tx('{0} 组 · {1} 笔订单',[visible.length+cancelled.length,visible.reduce((sum,g)=>sum+g.orders.length,0)+cancelled.length])}</span></div><div class="filter-bar">${filterTabs(groups)}</div><div class="list-search"><label class="search-box">${icon('search')}<input id="list-search" value="${escape(ui.query)}" ${ta('placeholder','门店名称或订单编号')} ${ta('aria-label','搜索订单')}></label></div></section>`+(visible.length||!cancelled.length?dailyOrdersUI.cards(visible):'')+cancelled.map(cancelledOrderCard).join('');
   }
-  const orders = filteredOrders().slice().sort((a, b) => stages.indexOf(a.stage) - stages.indexOf(b.stage));
+  const orders = filteredOrders().slice().sort(compareOrdersFIFO);
   return titleHeading(tx("订单履约"), '', dateControl() + button(tx("导出配货单"), 'export', 'secondary', '', 'download')) +
     `<section class="section-card fulfillment-workspace"><div class="order-list-modebar">${dailyOrdersUI.modeSwitch()}<span>${tx("{0} 笔订单",[orders.length])}</span></div><div class="filter-bar">${filterTabs()}</div><div class="list-search"><label class="search-box">${icon('search')}<input id="list-search" value="${escape(ui.query)}" ${ta("placeholder", "门店名称或订单编号")} ${ta("aria-label", "搜索订单")}></label></div></section><div class="fulfillment-list">${(orders.map(o => {
       if(o.stage==='cancelled')return cancelledOrderCard(o);
@@ -311,7 +325,7 @@ function ordersPage() {
       const action = ['pending','packing'].includes(o.stage) ? button((o.stage === 'pending' ? tx("开始配货") : tx("继续配货")), 'order-detail', 'primary', `data-id="${o.id}"`, 'box')
         : o.stage === 'ready' ? button(tx("开始配送"), 'stage', 'primary', `data-id="${o.id}" data-stage="delivering"`, 'truck')
         : o.stage === 'delivering' ? button(tx("确认送达"), 'confirm-delivery', 'primary', `data-id="${o.id}"`, 'check') : '';
-      return `<article class="section-card fulfillment-card" data-fulfillment-order="${o.id}" data-order-edit-version="${o.editVersion||0}"><div class="fulfillment-card-heading"><div class="store-cell">${storeAvatar(store)}<div class="fulfillment-identity"><div class="fulfillment-title-row"><h2>${escape(store.name)}</h2><div class="fulfillment-address">${icon('pin')}<span>${escape((store.address || t("地址待填写")))}</span></div></div><div class="cell-secondary">${escape(o.id)}${(o.isDemo ? tx(" · 演示") : '')}${(store.deletedAt ? tx(" · 门店已删除") : '')}</div></div></div>${statusBadge(o.stage)}</div><div class="fulfillment-card-body"><dl class="fulfillment-facts"><div><dt>${tx("配送日期")}</dt><dd>${o.deliveryDate}</dd></div><div><dt>${tx("商品")}</dt><dd>${tx("{0} 种", [o.items.length])}</dd></div><div><dt>${tx("已配齐")}</dt><dd>${packedCount(o)} / ${o.items.length}</dd></div><div><dt>${tx("报价金额")}</dt><dd>${money(model.orderTotal(o))}${(model.orderUnquotedCount(o) ? `<small>${tx("{0} 项待报价", [model.orderUnquotedCount(o)])}</small>` : '')}</dd></div></dl>${orderIssueHTML(o)}</div><div class="fulfillment-card-footer">${fulfillmentSteps(o)}<div class="fulfillment-actions">${(['pending','packing'].includes(o.stage) ? '' : button(tx("订单明细"),'order-detail','secondary',`data-id="${o.id}"`))}${action}</div></div></article>`;
+      return `<article class="section-card fulfillment-card" data-fulfillment-order="${o.id}" data-order-edit-version="${o.editVersion||0}"><div class="fulfillment-card-heading"><div class="store-cell">${storeAvatar(store)}<div class="fulfillment-identity"><div class="fulfillment-title-row"><h2>${escape(store.name)}</h2><div class="fulfillment-address">${icon('pin')}<span>${escape((store.address || t("地址待填写")))}</span></div></div><div class="cell-secondary">${escape(o.id)} · ${orderSubmittedTime(o)===null?tx('下单时间未记录'):escape(new Date(o.submittedAt).toLocaleTimeString(getLocale(),{timeZone:'Asia/Tokyo',hour:'2-digit',minute:'2-digit'}))}${(o.isDemo ? tx(" · 演示") : '')}${(store.deletedAt ? tx(" · 门店已删除") : '')}</div></div></div>${statusBadge(o.stage)}</div><div class="fulfillment-card-body"><dl class="fulfillment-facts"><div><dt>${tx("配送日期")}</dt><dd>${o.deliveryDate}</dd></div><div><dt>${tx("商品")}</dt><dd>${tx("{0} 种", [o.items.length])}</dd></div><div><dt>${tx("已配齐")}</dt><dd>${packedCount(o)} / ${o.items.length}</dd></div><div><dt>${tx("报价金额")}</dt><dd>${money(model.orderTotal(o))}${(model.orderUnquotedCount(o) ? `<small>${tx("{0} 项待报价", [model.orderUnquotedCount(o)])}</small>` : '')}</dd></div></dl>${orderIssueHTML(o)}</div><div class="fulfillment-card-footer">${fulfillmentSteps(o)}<div class="fulfillment-actions">${(['pending','packing'].includes(o.stage) ? '' : button(tx("订单明细"),'order-detail','secondary',`data-id="${o.id}"`))}${action}</div></div></article>`;
     }).join('') || emptyState(tx("暂无订单"), tx("调整日期或状态查看。"), 'clipboard'))}</div>`;
 }
 function storesPage() { return storeUI.storesPage(); }
@@ -352,7 +366,7 @@ function clientOrderLine(item) {
   const product = model.getProduct(item.productId) || {};
   const name = item.productName || product.name || item.productId;
   const unit = item.unit || product.unit || '';
-  return `<div><span>${escape(product.icon || '')} ${escape(name)} <small>× ${item.qty} ${tx(unit)}</small></span><strong>${item.shortageExcluded?tx('缺货，本次不配送'):money(lineAmount(item))}</strong></div>`;
+  return `<div><span>${escape(product.icon || '')} ${escape(name)} <small>× ${item.qty} ${tx(unit)}${Number(item.shortageQty||0)>0&&!item.shortageExcluded?' · '+tx('缺 {0}，本次配送 {1}',[item.shortageQty,deliveryQuantity(item)]):''}</small></span><strong>${item.shortageExcluded?tx('缺货，本次不配送'):money(lineAmount(item))}</strong></div>`;
 }
 function clientOrdersPage() {
   const heading=titleHeading(tx('我的订单'),'',button(tx('继续订货'),'client-products','primary','','plus'));
@@ -418,7 +432,7 @@ function validQuantity(raw, product) {
   const n = Number(raw), factor = isWeightUnit(product.unit) ? 1000 : 1;
   return Number.isFinite(n) && n >= 0 && n < Number.MAX_SAFE_INTEGER / 1000 && Math.abs(n * factor - Math.round(n * factor)) < 1e-7;
 }
-function lineAmount(line) { if(line.shortageExcluded)return 0;return line.price === null || line.price === undefined ? null : Math.round(line.price * line.qty * 100) / 100; }
+function lineAmount(line) { if(line.shortageExcluded)return 0;return line.price === null || line.price === undefined ? null : Math.round(line.price * deliveryQuantity(line) * 100) / 100; }
 function field(label, name, value = '', options = '') { return `<div class="field"><label for="field-${name}">${tx(label)}</label><input class="input" id="field-${name}" name="${name}" value="${escape(value)}" ${options}></div>`; }
 function fulfillmentSteps(order) {
   const current = stages.indexOf(order.stage);
@@ -434,8 +448,10 @@ function orderActionHint(order) {
 }
 function orderDetailActions(order) {
   const next = stages[stages.indexOf(order.stage) + 1], editable = ['pending', 'packing'].includes(order.stage);
+  const nextOrder=ui.nextPackingFrom===order.id?nextPackingOrder(model.state.orders,order):null;
+  const cancelAction=['pending','packing','ready'].includes(order.stage)?`<button type="button" class="text-button order-cancel-action" data-action="admin-cancel-order" data-id="${escape(order.id)}">${tx('撤销订单')}</button>`:'';
   const nextText = { packing: '开始配货', ready: '确认配货完成', delivering: '开始配送', delivered: '确认送达' };
-  return `<div class="order-action-progress"><strong data-packed-count>${tx("{0} / {1} 种已配齐", [packedCount(order), deliveryItems(order).length])}</strong><span data-order-action-hint>${orderActionHint(order)}</span></div><div class="order-action-buttons">${(editable ? button(tx("记录缺货"), 'record-issue', 'secondary', `data-id="${order.id}"`, 'alert') : '')}${(next ? button(tx(nextText[next]), next === 'delivered' ? 'confirm-delivery' : 'stage', 'primary', `data-id="${order.id}" data-stage="${next}" ${next === 'ready' && (!deliveryItems(order).length || deliveryItems(order).some(line => !linePacked(line))) ? 'disabled' : ''}`, next === 'delivering' ? 'truck' : 'check') : `<span class="delivered-note">${tx("{0} 已完成配送", [icon('check')])}</span>`)}</div>`;
+  return `<div class="order-action-progress"><strong data-packed-count>${tx("{0} / {1} 种已配齐", [packedCount(order), deliveryItems(order).length])}</strong><span data-order-action-hint>${orderActionHint(order)}</span>${cancelAction}</div><div class="order-action-buttons">${(editable ? button(tx("备注"), 'record-issue', 'secondary', `data-id="${order.id}"`, 'edit') : '')}${(nextOrder?button(tx("下一单：{0} · {1}",[escape(model.getStore(nextOrder.storeId).name),escape(nextOrder.id)]),'order-detail','secondary',`data-id="${escape(nextOrder.id)}"`):'')}${(next ? button(tx(nextText[next]), next === 'delivered' ? 'confirm-delivery' : 'stage', 'primary', `data-id="${order.id}" data-stage="${next}" ${next === 'ready' && (!deliveryItems(order).length || deliveryItems(order).some(line => !linePacked(line))) ? 'disabled' : ''}`, next === 'delivering' ? 'truck' : 'check') : `<span class="delivered-note">${tx("{0} 已完成配送", [icon('check')])}</span>`)}</div>`;
 }
 function packingNoteHTML(order,line,editable) {
   if(line.shortageExcluded)return `<span>${escape(line.packingNote||'')}</span>`;
@@ -449,15 +465,15 @@ function orderIssueHTML(order) {
 }
 function packingLine(order, line, editable) {
   const product = model.getProduct(line.productId), unit = line.unit || product.unit, complete = linePacked(line);
-  const name = line.productName || product.name, note = line.packingNote || '';
-  return `<div class="packing-swipe-row" role="listitem" ${editable?'data-packing-swipe':''}>${editable?`<button type="button" class="packing-shortage-action" data-action="packing-shortage" data-id="${escape(order.id)}" data-product="${escape(line.productId)}" data-excluded="${!line.shortageExcluded}" tabindex="-1" aria-hidden="true">${tx(line.shortageExcluded?'恢复配货':'缺货')}</button>`:''}<div class="detail-item order-line ${line.shortageExcluded?'is-shortage':''} ${complete ? 'complete' : ''}" data-packing-product="${escape(line.productId)}"><div class="order-line-product">${(product.image ? `<img class="order-line-image" src="${escape(product.image)}" alt="" loading="lazy">` : `<span class="order-line-placeholder">${icon('box')}</span>`)}<div><strong>${escape(name)}</strong><span>${escape((line.spec || product.spec))} · ${(line.price == null ? tx("单价待确认") : money(line.price) + ' / ' + escape(unit))}</span></div></div><div class="packing-required"><span>${tx(line.shortageExcluded?"缺货":"需配")}</span><strong>${line.qty} <small>${tx(unit)}</small></strong></div><button class="packing-note-button icon-button ${note ? 'has-note' : ''}" data-action="packing-note" data-id="${escape(order.id)}" data-product="${escape(line.productId)}" ${ta("aria-label", "{0}{1}的异常备注", [(note ? mp("编辑") : mp("添加")), escape(name)])} ${ta("title", "异常备注")} ${editable ? '' : 'hidden'}>${icon('edit')}<span>${tx("备注")}</span></button><button class="packing-toggle ${line.shortageExcluded?'is-shortage-restore':''}" role="${line.shortageExcluded?'button':'checkbox'}" ${line.shortageExcluded?'':`aria-checked="${complete}"`} ${ta('aria-label',line.shortageExcluded?'恢复{0}配货':complete?'取消配齐{0}':'确认配齐{0}',[escape(name)])} ${line.shortageExcluded?ta('title','恢复配货'):''} data-action="${line.shortageExcluded?'packing-shortage':'pack-line'}" data-excluded="false" data-id="${escape(order.id)}" data-product="${escape(line.productId)}" ${editable?'':'disabled'}><span class="packing-checkbox">${icon(line.shortageExcluded?'refresh':'check')}</span></button><div class="packing-item-note packing-note-content" ${note ? '' : 'hidden'}>${packingNoteHTML(order,line,editable)}</div></div></div>`;
+  const name = line.productName || product.name, note = line.packingNote || '',missing=Number(line.shortageQty||0),actual=deliveryQuantity(line);
+  return `<div class="packing-swipe-row" role="listitem" data-packing-version="${line.packingVersion||0}" ${editable?'data-packing-swipe':''}>${editable?`<button type="button" class="packing-shortage-action" data-action="packing-shortage" data-id="${escape(order.id)}" data-product="${escape(line.productId)}" data-excluded="${!line.shortageExcluded}" tabindex="-1" aria-hidden="true">${tx(line.shortageExcluded?'恢复配货':'整项缺货')}</button>`:''}<div class="detail-item order-line ${line.shortageExcluded?'is-shortage':''} ${complete ? 'complete' : ''}" data-packing-product="${escape(line.productId)}"><div class="order-line-product">${(product.image ? `<img class="order-line-image" src="${escape(product.image)}" alt="" loading="lazy">` : `<span class="order-line-placeholder">${icon('box')}</span>`)}<div><strong>${escape(name)}</strong><span>${escape((line.spec || product.spec))} · ${(line.price == null ? tx("单价待确认") : money(line.price) + ' / ' + escape(unit))}</span></div></div><div class="packing-required" ${ta('title','订购 {0}，缺货 {1}，本次配送 {2} {3}',[line.qty,line.shortageExcluded?line.qty:missing,actual,mp(unit)])}><span>${line.shortageExcluded?tx("缺货"):missing?tx("缺{0} / 配",[missing]):tx("需配")}</span><strong>${line.shortageExcluded?line.qty:actual} <small>${tx(unit)}</small></strong></div><button class="packing-note-button icon-button ${note ? 'has-note' : ''}" data-action="packing-note" data-id="${escape(order.id)}" data-product="${escape(line.productId)}" ${ta("aria-label", "{0}{1}的异常备注", [(note ? mp("编辑") : mp("添加")), escape(name)])} ${ta("title", "异常备注")} ${editable ? '' : 'hidden'}>${icon('edit')}<span>${tx("备注")}</span></button><button class="packing-toggle ${line.shortageExcluded?'is-shortage-restore':''}" role="${line.shortageExcluded?'button':'checkbox'}" ${line.shortageExcluded?'':`aria-checked="${complete}"`} ${ta('aria-label',line.shortageExcluded?'恢复{0}配货':complete?'取消配齐{0}':'确认配齐{0}',[escape(name)])} ${line.shortageExcluded?ta('title','恢复配货'):''} data-action="${line.shortageExcluded?'packing-shortage':'pack-line'}" data-excluded="false" data-id="${escape(order.id)}" data-product="${escape(line.productId)}" ${editable?'':'disabled'}><span class="packing-checkbox">${icon(line.shortageExcluded?'refresh':'check')}</span></button><div class="packing-item-note packing-note-content" ${note ? '' : 'hidden'}>${packingNoteHTML(order,line,editable)}</div></div></div>`;
 }
 function orderDetailPage() {
   const order = model.state.orders.find(order => order.id === ui.orderId);
   if (!order) return titleHeading(tx("货单详情"), '') + `<section class="section-card">${emptyState(tx("未找到这张货单"), '', 'clipboard')}${button(tx("返回订单"), 'order-list')}</section>`;
   if(order.stage==='cancelled')return titleHeading(tx('货单详情'),'',button(tx('返回订单'),'order-list','secondary'))+cancelledOrderCard(order);
   const store = model.getStore(order.storeId), editable = ['pending', 'packing'].includes(order.stage);
-  return `<div class="order-detail-page" data-order="${escape(order.id)}" data-stage="${order.stage}" data-order-edit-version="${order.editVersion||0}"><div class="order-detail-heading"><button class="icon-button order-back" data-action="order-list" ${ta("aria-label", "返回订单")}>${icon('arrow')}</button><div class="order-detail-title"><h1>${tx("货单详情")}</h1><span>${escape(order.id)}${(order.isDemo ? tx(" · 演示") : '')}</span></div><div class="order-detail-heading-actions">${button(tx("结算明细"),'settlement-detail','secondary',`data-id="${escape(order.id)}"`)}${button('PDF','order-pdf','secondary',`data-id="${escape(order.id)}"`,'download')}</div></div>
+  return `<div class="order-detail-page" data-order="${escape(order.id)}" data-stage="${order.stage}" data-order-edit-version="${order.editVersion||0}"><div class="order-detail-heading"><button class="icon-button order-back" data-action="order-list" ${ta("aria-label", "返回订单")}>${icon('arrow')}</button><div class="order-detail-title"><h1>${tx("货单详情")}</h1><span>${escape(order.id)}${(order.isDemo ? tx(" · 演示") : '')}</span></div><div class="order-detail-heading-actions">${button(tx("纳品书备注"),'document-note','secondary',`data-id="${escape(order.id)}"`)}${button(tx("结算明细"),'settlement-detail','secondary',`data-id="${escape(order.id)}"`)}${button('PDF','order-pdf','secondary',`data-id="${escape(order.id)}" ${ta('aria-label','查看纳品书')} ${ta('title','查看纳品书')}`,'download')}</div></div>
   <section class="section-card order-detail-summary"><div class="order-detail-store"><div class="store-cell">${storeAvatar(store)}<div><h2>${escape(store.name)}</h2>${(store.deletedAt ? `<span class="cell-secondary">${tx("门店已删除")}</span>` : '')}</div></div><div class="order-summary-address">${icon('pin')}<span>${escape((store.address || t("地址待填写")))}</span></div><div data-order-status>${statusBadge(order.stage)}</div></div><dl class="order-detail-facts"><div><dt>${tx("配送日期")}</dt><dd>${order.deliveryDate}</dd></div><div><dt>${tx("联系人")}</dt><dd>${escape((store.contact || t("待填写")))}</dd></div><div><dt>${tx("联系电话")}</dt><dd>${escape((store.phone || t("待填写")))}</dd></div><div><dt>${tx("报价金额")}</dt><dd data-order-amount>${money(model.orderTotal(order))}${(model.orderUnquotedCount(order) ? `<small>${tx("{0} 项待报价", [model.orderUnquotedCount(order)])}</small>` : '')}</dd></div></dl><div class="order-detail-flow">${fulfillmentSteps(order)}</div>${(order.note && !order.isDemo ? `<div class="order-note">${icon('clipboard')} ${escape(order.note)}</div>` : '')}<div data-order-issue>${orderIssueHTML(order)}</div>${(order.deliveredAt ? `<div class="notice order-delivery-receipt">${icon('check')}<span>${tx("{0} 已送达{1}", [new Date(order.deliveredAt).toLocaleString(getLocale(), { timeZone: 'Asia/Tokyo' }), (order.receivedBy ? mj([mp(" · 签收人："), escape(order.receivedBy)]) : '')])}</span></div>` : '')}</section>
   <aside class="order-context-bar" aria-hidden="true" hidden><div class="order-context-identity">${storeAvatar(store)}<div><strong>${escape(store.name)}</strong><span>${escape(order.id)} · ${order.deliveryDate}</span></div></div><div class="order-context-address">${icon('pin')}<span>${escape((store.address || t("地址待填写")))}</span></div><div class="order-context-progress"><span data-order-status>${statusBadge(order.stage)}</span><strong data-packed-count>${tx("{0} / {1} 种已配齐", [packedCount(order), deliveryItems(order).length])}</strong></div></aside>
   <section class="section-card order-packing-panel"><div class="order-packing-heading"><h2>${tx("配货清单")}</h2><span data-packed-count aria-live="polite">${tx("{0} / {1} 种已配齐", [packedCount(order), deliveryItems(order).length])}</span></div><div class="progress-track"><div class="progress-fill" style="width:${packedPercent(order)}%"></div></div><div class="detail-items order-detail-items" role="list" ${ta("aria-label", "配货清单")}>${order.items.map(line => packingLine(order, line, editable)).join('')}</div></section><div class="order-detail-actions">${orderDetailActions(order)}</div></div>`;
@@ -481,8 +497,9 @@ async function saveOrderInputs(id) {
 async function returnOrderList() {
   if (ui.orderId) await saveOrderInputs(ui.orderId);
   if (history.state?.kuraflowOrder && history.state.returnToList) { history.back(); return; }
+  ui.date=model.state.orders.find(order=>order.id===ui.orderId)?.deliveryDate||ui.date;
   ui.orderId = null;
-  nav('orders');
+  nav('orders','',{preserveDate:true});
 }
 function notificationState() { return notificationQueue(model, ui.role, activeStore()?.id || '', {includeDemo:ui.businessDemo}); }
 function notificationLabel(count){return isCloud||ui.role==='admin'?t('通知中心，{0}',[count?t('{0}条未读',[count]):t('暂无未读')]):t('查看订单提醒，{0}',[count?t('{0} 项',[count]):t('暂无待处理')]);}
@@ -538,8 +555,9 @@ function setCart(id, quantity, fullRender = true) {
     schedulePageContext();
   }
 }
-function nav(page, tab = '') {
+function nav(page, tab = '', {preserveDate=false}={}) {
   if (page === 'delivery') page = 'orders';
+  if(page==='orders'&&!preserveDate)ui.date=todayInTokyo();
   if (page === 'costs') { page = 'catalogue'; tab = 'pricing'; }
   if (isCloud) ui.role = principal.role === 'store' ? 'client' : 'admin';
   const allowed = ui.role === 'admin' ? ['overview', 'tasks', 'orders', 'dispatch', 'delivery', 'catalogue', 'stores', 'costs', 'documents', 'materials', 'team'] : ['products', 'my-orders', 'my-statements', 'account', 'team'];
@@ -611,6 +629,18 @@ function toast(message, type = 'success') {
   document.querySelector('#toast-container').append(el); setTimeout(() => el.remove(), 4200);
 }
 const packingSaves = new Map();
+const packingFeedback = new Map();
+const orderStageSaves = new Map();
+const saveFailureLabel=error=>isCloud&&(!error.status||error.status>=500)?'结果待确认':'保存失败';
+function setShortfallFeedback(control,message,error=false){
+  const node=control.closest('#packing-note-form')?.querySelector('[data-shortfall-feedback]');if(!node)return;
+  node.setAttribute('role',error?'alert':'status');node.setAttribute('aria-live',error?'assertive':'polite');node.classList.toggle('is-error',error);
+  setI18nText(node,message,'textContent');
+}
+function showPackingFeedback(orderId,productId,message){
+  const key=orderId+':'+productId;packingFeedback.set(key,message);updatePacking(orderId);
+  if(message==='已保存')setTimeout(()=>{if(packingFeedback.get(key)===message){packingFeedback.delete(key);updatePacking(orderId);}},2200);
+}
 function updatePacking(orderId) {
   const order = model.state.orders.find(order => order.id === orderId);
   const detail = app.querySelector('.order-detail-page');
@@ -637,7 +667,7 @@ function updatePacking(orderId) {
     const saving = packingSaves.has(orderId + ':' + line.productId);
     row.classList.toggle('complete', complete);
     row.classList.toggle('is-shortage',Boolean(line.shortageExcluded));
-    const swipe=row.closest('.packing-swipe-row');if(swipe){swipe.toggleAttribute('data-packing-swipe',editable);if(!editable){swipe.classList.remove('is-open');const action=swipe.querySelector('.packing-shortage-action');if(action){action.disabled=true;action.tabIndex=-1;action.setAttribute('aria-hidden','true');}}}
+    const swipe=row.closest('.packing-swipe-row');if(swipe){if(!saving)swipe.dataset.packingVersion=String(line.packingVersion||0);swipe.toggleAttribute('data-packing-swipe',editable);if(!editable){swipe.classList.remove('is-open');const action=swipe.querySelector('.packing-shortage-action');if(action){action.disabled=true;action.tabIndex=-1;action.setAttribute('aria-hidden','true');}}}
     row.toggleAttribute('data-packing-saving', saving);
     row.setAttribute('aria-busy', String(saving));
     const excluded=Boolean(line.shortageExcluded);
@@ -649,7 +679,10 @@ function updatePacking(orderId) {
     check.innerHTML=`<span class="packing-checkbox">${icon(excluded?'refresh':'check')}</span>`;
     check.setAttribute('aria-label',t(excluded?'恢复{0}配货':complete?'取消配齐{0}':'确认配齐{0}',[line.productName||model.getProduct(line.productId).name]));
     if(excluded)check.title=t('恢复配货');else check.removeAttribute('title');
-    setI18nText(row.querySelector('.packing-required > span'),()=>t(excluded?'缺货':'需配'),'textContent');
+    const feedback=saving?'处理中…':packingFeedback.get(orderId+':'+line.productId);
+    const requiredLabel=row.querySelector('.packing-required > span');
+    setI18nText(requiredLabel,()=>feedback?t(feedback):excluded?t('缺货'):Number(line.shortageQty||0)>0?t('缺{0} / 配',[line.shortageQty]):t('需配'),'textContent');
+    requiredLabel.setAttribute('role','status');requiredLabel.classList.toggle('is-save-error',['保存失败','结果待确认'].includes(feedback));
     const note = line.packingNote || '', noteButton = row.querySelector('.packing-note-button');
     noteButton.hidden = !editable;
     noteButton.classList.toggle('has-note', Boolean(note));
@@ -662,8 +695,8 @@ function updatePacking(orderId) {
   const next = detail.querySelector('.order-detail-actions [data-action="stage"]');
   if (next && editable) {
     next.dataset.stage = order.stage === 'pending' ? 'packing' : 'ready';
-    next.disabled = [...packingSaves.values()].some(save => save.orderId === orderId) || (order.stage === 'packing' && (!deliveryItems(order).length || packedCount(order) !== deliveryItems(order).length));
-    next.innerHTML = icon('check') + (order.stage === 'pending' ? '开始配货' : '确认配货完成');
+    next.disabled = orderStageSaves.has(orderId) || [...packingSaves.values()].some(save => save.orderId === orderId) || (order.stage === 'packing' && (!deliveryItems(order).length || packedCount(order) !== deliveryItems(order).length));
+    next.innerHTML = icon('check') + tx(orderStageSaves.has(orderId)?'处理中…':order.stage === 'pending' ? '开始配货' : '确认配货完成');
   }
 }
 function visibleOrderVersion(element) { return Number(element.closest('[data-order-edit-version]')?.dataset.orderEditVersion||0); }
@@ -671,9 +704,11 @@ async function savePackingCompletion(orderId, productId, complete, expectedOrder
   const key = orderId + ':' + productId;
   if (packingSaves.has(key)) return packingSaves.get(key).operation;
   const operation = Promise.resolve().then(() => model.setPackLineDone(orderId, productId, complete, expectedOrderVersion));
-  packingSaves.set(key, { orderId, operation }); updatePacking(orderId);
-  try { await operation; }
-  finally { packingSaves.delete(key); updatePacking(orderId); notificationsUI?.refresh(); }
+  packingFeedback.delete(key);packingSaves.set(key, { orderId, operation }); updatePacking(orderId);
+  const timer=setTimeout(()=>{const row=app.querySelector(`[data-packing-product="${CSS.escape(productId)}"]`);if(row&&packingSaves.has(key)){row.querySelector('.packing-required > span').textContent=t('仍在保存…');}},10000);
+  try { await operation;const saved=model.state.orders.find(order=>order.id===orderId)?.items.find(line=>line.productId===productId);if(!saved||linePacked(saved)!==complete)throw new Error('服务器响应未完整接收，请重试。');packingFeedback.set(key,'已保存'); }
+  catch(error){packingFeedback.set(key,saveFailureLabel(error));throw error;}
+  finally { clearTimeout(timer);packingSaves.delete(key); showPackingFeedback(orderId,productId,packingFeedback.get(key)); notificationsUI?.refresh(); }
 }
 async function runAction(action, el) {
   const id = el.dataset.id;
@@ -688,7 +723,7 @@ async function runAction(action, el) {
     accountsUI.openStoreTeam(id);nav('team');history.replaceState(null,'','?page=team&store='+encodeURIComponent(id));return;
   }
   if(action==='reload-report-history' && isCloud) {model.reportHistoryError='';render();return;}
-  const adminActions = ['invite-store', 'store-prices', 'show-store-code', 'copy-store-code', 'packing-shortage', 'pack-line', 'packing-note', 'resolve-packing-issue', 'resolve-order-issue', 'stage', 'confirm-delivery', 'record-issue', 'edit-price', 'stock', 'add-store', 'edit-store', 'delete-store', 'confirm-delete-store', 'add-product', 'import-products', 'download-template', 'export', 'view-orders', 'reset', 'reset-confirm'];
+  const adminActions = ['invite-store', 'store-prices', 'show-store-code', 'copy-store-code', 'packing-shortage', 'packing-shortfall', 'pack-line', 'packing-note', 'resolve-packing-issue', 'resolve-order-issue', 'stage', 'confirm-delivery', 'admin-cancel-order', 'record-issue', 'edit-price', 'stock', 'add-store', 'edit-store', 'delete-store', 'confirm-delete-store', 'add-product', 'import-products', 'download-template', 'export', 'view-orders', 'reset', 'reset-confirm'];
   if (ui.role !== 'admin' && adminActions.includes(action)) throw new Error('此操作仅供管理员使用。');
   if (isCloud && principal.role === 'store' && [...adminActions, 'role-admin'].includes(action)) throw new Error('此操作需要管理员权限。');
   if (isCloud && ['reset', 'reset-confirm'].includes(action)) throw new Error('线上工作台不支持恢复演示数据。');
@@ -709,6 +744,7 @@ async function runAction(action, el) {
   if (await tasksUI.handleAction(action, el)) return;
   if (await overviewUI.handleAction(action, el)) return;
   if (await settlementUI.handleAction(action, el)) return;
+  if (await preorderUI.handleAction(action, el)) return;
   if (await storeUI.handleAction?.(action, el)) { refreshLocalWhenReady(); return; }
   if (await dailyOrdersUI.handleAction(action, el)) return;
   if (await dispatchUI.handleAction(action, el)) return;
@@ -758,7 +794,7 @@ async function runAction(action, el) {
     ui.cartSubmitting = true;syncCartSubmission();
     try {
       const order = await model.submitOrder(activeStore().id, model.state.cart, date, note);
-      model.state.cartNote = ''; model.save(); ui.date = date; nav('my-orders');
+      model.state.cartNote = ''; model.state.cartDeliveryDate=''; model.save(); ui.date = date; nav('my-orders');
       toast(`订货成功，${order.id} 已发送到中央厨房。`);
     } finally { ui.cartSubmitting = false;syncCartSubmission(); }
     return;
@@ -770,43 +806,75 @@ async function runAction(action, el) {
     await savePackingCompletion(id, line.productId, !linePacked(line),visibleOrderVersion(el));
     return;
   }
-  if(action==='packing-shortage'){
+  if(action==='packing-shortage'||action==='packing-shortfall'){
+    const partial=action==='packing-shortfall';
+    const invalid=message=>{if(partial)setShortfallFeedback(el,()=>translatedError(message),true);throw new Error(message);};
     const order=model.state.orders.find(order=>order.id===id),line=order?.items.find(item=>item.productId===el.dataset.product);
-    if(!line||!['pending','packing'].includes(order.stage))throw new Error('当前订单不可修改配货。');
-    const excluded=el.dataset.excluded==='true';el.disabled=true;
+    if(!line||!['pending','packing'].includes(order.stage))invalid('当前订单不可修改配货。');
+    const excluded=el.dataset.excluded==='true',key=id+':'+line.productId;
+    if(packingSaves.has(key))return;
+    const missingInput=partial?document.getElementById('packing-shortfall'):null;
+    if(partial&&(!missingInput||missingInput.value.trim()===''))invalid('请填写缺货数量。');
+    const missing=partial?Number(missingInput.value):excluded?line.qty:0;
+    if(partial&&(!validQuantity(missing,{unit:line.unit||model.getProduct(line.productId).unit})||missing>line.qty))invalid('缺货数量须介于 0 与订购数量之间。');
+    const visibleVersion=visibleOrderVersion(el),packingVersion=Number(el.dataset.packingVersion??el.closest('[data-packing-version]')?.dataset.packingVersion??line.packingVersion??0);
+    const previousLabel=el.innerHTML,focusedControl=document.activeElement;el.disabled=true;el.setAttribute('aria-busy','true');el.textContent=t('处理中…');
+    if(partial)setShortfallFeedback(el,()=>t('处理中…'));
+    const operation=Promise.resolve().then(()=>partial?model.setPackingShortfall(id,line.productId,missing,packingVersion,visibleVersion):model.setPackingShortage(id,line.productId,excluded,packingVersion,visibleVersion));
+    packingSaves.set(key,{orderId:id,operation});packingFeedback.delete(key);updatePacking(id);
     try{
-      await model.setPackingShortage(id,line.productId,excluded,line.packingVersion||0,visibleOrderVersion(el));
-      if(el.closest('#overlay-root'))closeOverlay();
-      const current=model.state.orders.find(order=>order.id===id),updated=current.items.find(item=>item.productId===line.productId);
+      await operation;
+      const current=model.state.orders.find(order=>order.id===id),updated=current?.items.find(item=>item.productId===line.productId);
+      if(!updated||shortageQuantity(updated)!==missing)throw new Error('服务器响应未完整接收，请重试。');
+      if(el.closest('#overlay-root')&&!partial)closeOverlay();
+      if(partial){const form=el.closest('form');if(form){form.dataset.orderEditVersion=String(current.editVersion||0);form.dataset.packingVersion=String(updated.packingVersion||0);el.dataset.packingVersion=String(updated.packingVersion||0);const whole=form.querySelector('[data-action="packing-shortage"]');if(whole){whole.dataset.excluded=String(!updated.shortageExcluded);whole.innerHTML=tx(updated.shortageExcluded?'恢复配货':'整项缺货');}}}
+      if(partial)setShortfallFeedback(el,()=>t('已保存：缺 {0}，本次配送 {1} {2}',[shortageQuantity(updated),deliveryQuantity(updated),t(updated.unit||model.getProduct(updated.productId).unit)]));
       const row=document.querySelector(`[data-packing-product="${CSS.escape(line.productId)}"]`);
-      if(row){row.closest('.packing-swipe-row').outerHTML=packingLine(current,updated,true);updatePacking(id);document.querySelector(`[data-packing-product="${CSS.escape(line.productId)}"] .packing-note-button`)?.focus({preventScroll:true});}
-      else render();notificationsUI?.refresh();toast(excluded?'已记录缺货，本次不配送、不计费。':'已恢复配货，请重新核对。');
-    }finally{if(el.isConnected)el.disabled=false;}
+      if(row){row.closest('.packing-swipe-row').outerHTML=packingLine(current,updated,true);updatePacking(id);if(!partial)document.querySelector(`[data-packing-product="${CSS.escape(line.productId)}"] .packing-note-button`)?.focus({preventScroll:true});}
+      else render();notificationsUI?.refresh();toast(t(missing===0?'已恢复配货，请重新核对。':missing===line.qty?'已记录缺货，本次不配送、不计费。':'缺货数量已保存，请按本次配送数量核对。'));
+      packingFeedback.set(key,'已保存');
+    }catch(error){packingFeedback.set(key,saveFailureLabel(error));if(partial)setShortfallFeedback(el,()=>saveFailureLabel(error)==='结果待确认'?t('保存结果待确认，可重试核实同一操作。'):translatedError(error.message),true);throw error;}
+    finally{packingSaves.delete(key);showPackingFeedback(id,line.productId,packingFeedback.get(key));if(el.isConnected){el.disabled=false;el.removeAttribute('aria-busy');el.innerHTML=previousLabel;if(partial&&focusedControl?.isConnected&&document.activeElement===document.body)focusedControl.focus({preventScroll:true});}}
     return;
   }
   if (action === 'packing-note') {
     const order = model.state.orders.find(order => order.id === id), line = order?.items.find(item => item.productId === el.dataset.product);
     if (!line || !['pending','packing'].includes(order.stage)) throw new Error('当前订单不可修改配货备注。');
     const product = model.getProduct(line.productId);
-    const noteType=line.packingIssue?.type||(isPackingShortage(line)||!line.packingNote?'shortage':'other');
-    modal(tx("异常备注"), `<p class="modal-intro">${tx("{0} · 需配 {1} {2}", [escape(line.productName || product.name), line.qty, escape(line.unit || product.unit)])}</p><input type="hidden" name="orderId" value="${escape(id)}"><input type="hidden" name="productId" value="${escape(line.productId)}"><div class="field"><label for="packing-note-type">${tx("类型")}</label><select class="input" name="type" id="packing-note-type"><option value="shortage" ${noteType==='shortage'?'selected':''}>${tx("缺货")}</option><option value="other" ${noteType==='other'?'selected':''}>${tx("普通备注")}</option></select></div><div class="field"><label for="packing-note">${tx("备注")}</label><textarea class="input" name="note" id="packing-note" rows="3" maxlength="1000" ${ta("placeholder", "例如：缺货 2 袋，等待补货")}>${escape((line.packingNote || ''))}</textarea></div>`, button(tx("取消"), 'close', 'secondary') + button(tx(line.shortageExcluded?'恢复配货':'整项缺货'), 'packing-shortage', 'secondary', `type="button" data-id="${escape(id)}" data-product="${escape(line.productId)}" data-excluded="${!line.shortageExcluded}"`) + `<button type="submit" class="btn btn-primary">${tx("保存备注")}</button>`, 'packing-note-form');
-    document.getElementById('packing-note-form').dataset.orderEditVersion=String(visibleOrderVersion(el));
+    const noteType=line.packingIssue?.type||(isPackingShortage(line)?'shortage':'other');
+    modal(tx("配货备注与缺货"), `<p class="modal-intro">${tx("{0} · 原订购 {1} {2}", [escape(line.productName || product.name), line.qty, escape(line.unit || product.unit)])}</p><input type="hidden" name="orderId" value="${escape(id)}"><input type="hidden" name="productId" value="${escape(line.productId)}"><div class="packing-shortfall-editor"><div class="field"><label for="packing-shortfall">${tx("缺货数量（{0}）",[mp(line.unit||product.unit)])}</label><input id="packing-shortfall" class="input" type="number" min="0" max="${line.qty}" step="${isWeightUnit(line.unit||product.unit)?'0.001':'1'}" value="${line.shortageExcluded?line.qty:Number(line.shortageQty||0)}"></div>${button(tx("应用缺货数量"),'packing-shortfall','secondary',`type="button" data-id="${escape(id)}" data-product="${escape(line.productId)}" data-packing-version="${line.packingVersion||0}"`)}</div><p class="packing-shortfall-feedback" data-shortfall-feedback role="status" aria-live="polite" aria-atomic="true">${tx("当前生效：缺 {0}，本次配送 {1} {2}",[shortageQuantity(line),deliveryQuantity(line),mp(line.unit||product.unit)])}</p><p class="form-hint">${tx("纳品书按本次配送数量计算；填 0 恢复全部。")}</p><div class="field"><label for="packing-note-type">${tx("类型")}</label><select class="input" name="type" id="packing-note-type"><option value="shortage" ${noteType==='shortage'?'selected':''}>${tx("缺货备注")}</option><option value="other" ${noteType==='other'?'selected':''}>${tx("普通备注")}</option></select></div><div class="field"><label for="packing-note">${tx("备注")}</label><textarea class="input" name="note" id="packing-note" rows="3" maxlength="1000" ${ta("placeholder", "例如：请检查包装")}>${escape((line.packingNote || ''))}</textarea><p class="form-hint">${tx("备注不改变配送数量")}</p></div>`, button(tx("取消"), 'close', 'secondary') + button(tx(line.shortageExcluded?'恢复配货':'整项缺货'), 'packing-shortage', 'secondary', `type="button" data-id="${escape(id)}" data-product="${escape(line.productId)}" data-excluded="${!line.shortageExcluded}"`) + `<button type="submit" class="btn btn-primary">${tx("保存备注")}</button>`, 'packing-note-form');
+    document.getElementById('packing-note-form').dataset.orderEditVersion=String(visibleOrderVersion(el));document.getElementById('packing-note-form').dataset.packingVersion=String(line.packingVersion||0);
     return;
   }
   if (action === 'stage') {
+    if(orderStageSaves.has(id))return;
     const expectedOrderVersion=visibleOrderVersion(el);
-    await saveOrderInputs(id);
-    await model.setStage(id, el.dataset.stage,expectedOrderVersion);
-    if (ui.orderId === id) updatePacking(id); else render();
-    toast(`${id} 已更新为「${labels[el.dataset.stage]}」。`); return;
+    const stage=el.dataset.stage,previous=el.innerHTML;orderStageSaves.set(id,stage);el.disabled=true;el.setAttribute('aria-busy','true');el.textContent=t('处理中…');
+    const hint=app.querySelector('[data-order-action-hint]'),timer=setTimeout(()=>{if(hint?.isConnected){hint.setAttribute('role','status');hint.textContent=t('正在等待保存结果，请勿重复提交。');}},10000);
+    try{
+      await saveOrderInputs(id);await model.setStage(id,stage,expectedOrderVersion);
+      if(model.state.orders.find(order=>order.id===id)?.stage!==stage)throw new Error('服务器响应未完整接收，请重试。');
+      if(stage==='ready')ui.nextPackingFrom=id;
+      orderStageSaves.delete(id);
+      if (ui.orderId === id) updatePacking(id); else render();
+      toast(t('{0} 已更新为「{1}」。',[id,t(labels[stage])]));
+    }catch(error){if(hint?.isConnected){hint.setAttribute('role','status');hint.textContent=t(saveFailureLabel(error)==='结果待确认'?'保存结果待确认，可重试核实同一操作。':'保存失败，请重试。');}throw error;}
+    finally{clearTimeout(timer);orderStageSaves.delete(id);if(el.isConnected){el.disabled=false;el.removeAttribute('aria-busy');el.innerHTML=previous;}}
+    return;
   }
   if (action === 'confirm-delivery') {
     const o = model.state.orders.find(o => o.id === id);
-    modal(tx("确认货品已送达"), `<p class="modal-intro">${escape(model.getStore(o.storeId).name)} · ${id}</p><input type="hidden" name="orderId" value="${id}">${field(tx("签收人"), 'receivedBy', model.getStore(o.storeId).contact, 'required maxlength="40"')}<label class="checkbox-field"><input type="checkbox" name="received" required> ${tx("已与门店核对并确认货品完成交付")}</label>`, button(tx("取消"), 'close', 'secondary') + `<button type="submit" class="btn btn-primary">${tx("确认已送达")}</button>`, 'delivery-form'); return;
+    modal(tx("确认货品已送达"), `<p class="modal-intro">${escape(model.getStore(o.storeId).name)} · ${id}</p><input type="hidden" name="orderId" value="${id}"><label class="checkbox-field"><input type="checkbox" name="received" required> ${tx("已与门店核对并确认货品完成交付")}</label>`, button(tx("取消"), 'close', 'secondary') + `<button type="submit" class="btn btn-primary">${tx("确认已送达")}</button>`, 'delivery-form'); document.getElementById('delivery-form').dataset.orderEditVersion=String(visibleOrderVersion(el)); return;
+  }
+  if(action==='admin-cancel-order'){
+    const order=model.state.orders.find(order=>order.id===id);
+    if(!order||!['pending','packing','ready'].includes(order.stage))throw new Error('订单已开始配送或已撤销，不能再次撤销。');
+    modal(tx('确认撤销订单'),`<p class="modal-intro"><strong>${escape(model.getStore(order.storeId)?.name||order.storeId)}</strong><br>${escape(order.id)} · ${escape(order.deliveryDate)}</p><p>${tx('撤销后保留订单历史，释放有效库存占用和门店额度，并从配送与结算排除。')}</p><input type="hidden" name="orderId" value="${escape(order.id)}"><input type="hidden" name="version" value="${visibleOrderVersion(el)}"><p class="form-hint" data-cancel-feedback role="status"></p>`,button(tx('暂不撤销'),'close','secondary')+`<button type="submit" class="btn btn-danger">${tx('确认撤销订单')}</button>`,'admin-cancel-order-form');
+    return;
   }
   if (action === 'record-issue') {
     const o = model.state.orders.find(o => o.id === id);
-    modal(tx("记录缺货与配货异常"), `<p class="modal-intro">${tx("记录会显示在该门店的订单中，方便双方核对。")}</p><input type="hidden" name="orderId" value="${id}"><div class="field"><label for="issue-note">${tx("异常说明")}</label><textarea class="input" name="issue" id="issue-note" required rows="3" maxlength="200" ${ta("placeholder", "例如：鱼豆腐少 6 袋，补货后随下一车配送")}>${escape((o.issue || ''))}</textarea></div>`, button(tx("取消"), 'close', 'secondary') + `<button type="submit" class="btn btn-primary">${tx("保存异常提醒")}</button>`, 'issue-form'); return;
+    modal(tx("备注"), `<p class="modal-intro">${tx("记录会显示在该门店的订单中，方便双方核对。")}${tx("备注不改变配送数量")}</p><input type="hidden" name="orderId" value="${id}"><div class="field"><label for="issue-note">${tx("备注")}</label><textarea class="input" name="issue" id="issue-note" required rows="3" maxlength="200" ${ta("placeholder", "例如：送达前请电话联系门店")}>${escape((o.issue || ''))}</textarea></div>`, button(tx("取消"), 'close', 'secondary') + `<button type="submit" class="btn btn-primary">${tx("保存备注")}</button>`, 'issue-form'); return;
   }
 
   if (action === 'edit-price') {
@@ -831,13 +899,13 @@ async function runAction(action, el) {
     modal(tx("门店订货指南"), `<div class="guide-step"><span>01</span><div><strong>${tx("选择商品与数量")}</strong><p>${tx("每种商品选择一个购买单位，填写数量与期望配送日期。")}</p></div></div><div class="guide-step"><span>02</span><div><strong>${tx("跟进配货与配送")}</strong><p>${tx("提交后，在「我的订单」查看进度或向厨房反馈问题。")}</p></div></div><div class="guide-step"><span>03</span><div><strong>${tx("核对门店信息")}</strong><p>${tx("地址、联系人或识别码需要调整时，请联系管理员。")}</p></div></div>`, button(tx("知道了"), 'close', 'primary')); return;
   }
   if (action === 'help' && isCloud) {
-    modal(tx("倉流使用指南"), `<div class="guide-step"><span>01</span><div><strong>${tx("管理商品与报价")}</strong><p>${tx("管理员盘点公司库存，配置售卖单位，并为每家门店设置额度与报价。")}</p></div></div><div class="guide-step"><span>02</span><div><strong>${tx("门店在线订货")}</strong><p>${tx("门店使用专属识别码登录，每种商品选择一个单位，再填写数量和配送日期。")}</p></div></div><div class="guide-step"><span>03</span><div><strong>${tx("配货与交付")}</strong><p>${tx("厨房逐项核对实配数量，全部配齐后确认出发，交付时记录签收人。")}</p></div></div><div class="notice">${tx("{0} 已保存的业务数据存放在云端。页面会定期更新，购物车草稿保留在当前设备。", [icon('check')])}</div>`, button(tx("知道了"), 'close', 'primary')); return;
+    modal(tx("倉流使用指南"), `<div class="guide-step"><span>01</span><div><strong>${tx("管理商品与报价")}</strong><p>${tx("管理员盘点公司库存，配置售卖单位，并为每家门店设置额度与报价。")}</p></div></div><div class="guide-step"><span>02</span><div><strong>${tx("门店在线订货")}</strong><p>${tx("门店使用专属识别码登录，每种商品选择一个单位，再填写数量和配送日期。")}</p></div></div><div class="guide-step"><span>03</span><div><strong>${tx("配货与交付")}</strong><p>${tx("厨房逐项核对实配数量，全部配齐后确认出发与送达。")}</p></div></div><div class="notice">${tx("{0} 已保存的业务数据存放在云端。页面会定期更新，购物车草稿保留在当前设备。", [icon('check')])}</div>`, button(tx("知道了"), 'close', 'primary')); return;
   }
   if (action === 'help') {
     modal(tx("从第一张订单开始"), `<div class="guide-step"><span>01</span><div><strong>${tx("管理商品与门店报价")}</strong><p>${tx("在「商品管理」维护商品，在「门店管理」设置门店报价。")}</p></div></div><div class="guide-step"><span>02</span><div><strong>${tx("门店端：选商品，提交订货单")}</strong><p>${tx("在门店独立登录页输入识别码，选择商品数量与配送日期。")}</p></div></div><div class="guide-step"><span>03</span><div><strong>${tx("管理端：逐项配齐，确认配送")}</strong><p>${tx("管理端选择同一配送日期，打开订单，按需配数量逐项勾选，配齐后确认出发与送达。")}</p></div></div><div class="notice">${tx("{0} 这是浏览器本机交互预览，门店识别码与订单保存在当前浏览器。本地预览独立保存，正式工作台数据存放云端。", [icon('help')])}</div>`, button(tx("恢复演示数据"), 'reset-confirm', 'ghost', '', 'refresh') + button(tx("开始体验"), 'close', 'primary')); return;
   }
   if (action === 'reset-confirm') return modal(tx("恢复初始演示数据"), `<p>${tx("将清空本浏览器中的新增商品、门店、报价与订单修改，重新载入初始示例数据。")}</p>`, button(tx("取消"), 'close', 'secondary') + button(tx("确认恢复"), 'reset', 'danger'));
-  if (action === 'reset') { model.reset(); ui.date = DEMO_DATE; ui.quoteStore = model.state.activeStoreId; closeOverlay(); ui.role = 'admin'; nav('overview'); return toast('已恢复初始演示数据。'); }
+  if (action === 'reset') { model.reset(); ui.date = todayInTokyo(); ui.quoteStore = model.state.activeStoreId; closeOverlay(); ui.role = 'admin'; nav('overview'); return toast('已恢复初始演示数据。'); }
 }
 document.addEventListener('click', async event => {
   const target = event.target.closest('[data-action], [data-page]');
@@ -861,6 +929,7 @@ document.addEventListener('change', async event => {
     if (await pricingUI.handleChange(input)) return;
     if (overviewUI.handleChange(input)) {notificationsUI?.refresh({force:true});return;}
     if (settlementUI.handleChange(input)) return;
+    if (await preorderUI.handleChange(input)) return;
     if (storeUI.updateAddress(input)) return;
     if (businessUI.handleInlineChange?.(input)) return;
     if (input.matches('.inline-tax-fields select')) { const rate = input.closest('form').querySelector('[name=taxRate]'); rate.disabled = input.value === 'unspecified'; if (rate.disabled) rate.value = ''; }
@@ -869,7 +938,7 @@ document.addEventListener('change', async event => {
       try { const url = await readProductImage(input.files[0]); preview.hidden = !url; if (url) preview.src = url; }
       catch (error) { input.value = ''; preview.hidden = true; throw error; }
     }
-    if (input.id === 'admin-date') { if (!input.value) throw new Error('请选择配送日期。'); ui.date = input.value; render(); }
+    if (input.id === 'admin-date') { if (storeDeliveryDeadline(input.value)===null) throw new Error('请选择配送日期。'); ui.date = input.value; manualOrderDateDay=todayInTokyo(); saveDateSelection(ui.date);render(); }
     if (input.id === 'quote-store') { ui.quoteStore = input.value; if (ui.page === 'stores') history.replaceState(null, '', '?page=stores&tab=quotes&store=' + encodeURIComponent(input.value)); render(); }
     if (input.dataset.cartUnit) {
       const hadQty = model.state.cart[input.dataset.cartUnit] > 0;
@@ -950,25 +1019,35 @@ document.addEventListener('submit', async event => {
   const form = event.target, data = Object.fromEntries(new FormData(form));
   if (form.dataset.submitting) return;
   form.dataset.submitting = 'true';
-  const submitButton = form.querySelector('[type=submit]');
-  if (submitButton) submitButton.disabled = true;
+  const submitButton = form.querySelector('[type=submit]'),submitLabel=submitButton?.innerHTML;
+  if (submitButton) {submitButton.disabled = true;if(['delivery-form','packing-note-form','issue-form','admin-cancel-order-form'].includes(form.id)){submitButton.textContent=t('处理中…');submitButton.setAttribute('aria-busy','true');}}
   try {
     if(await storeOrderEditor.handleSubmit(form))return;
     if(await accountsUI.handleSubmit(form))return;
+    if(await settlementUI.handleSubmit(form))return;
     if(await tasksUI.handleSubmit(form))return;
     if(await pricingUI.handleSubmit(form))return;
     if (ui.role !== 'admin') throw new Error('管理表单仅供管理员使用。');
     if (form.id === 'sale-units-form') { await businessUI.handleUnitsSubmit(form); return; }
     if (form.id === 'price-form') { await model.setPrice(data.storeId, data.productId, data.price, data.taxBasis || 'unspecified', data.taxBasis === 'unspecified' || !data.taxRate ? null : Number(data.taxRate) / 100); closeOverlay(); render(); toast('门店专属报价与税口径已保存。'); }
     if (form.id === 'store-form') { await storeUI.createStore(form, data); }
-    if (form.id === 'delivery-form') { if (isCloud) await model.confirmDelivery(data.orderId, data.receivedBy.trim()); else { await model.setStage(data.orderId, 'delivered'); const o = model.state.orders.find(o => o.id === data.orderId); o.receivedBy = data.receivedBy.trim(); model.save(); } closeOverlay(); render(); toast('已确认送达，门店端状态同步更新。'); }
+    if (form.id === 'delivery-form') { if(data.received!=='on')throw new Error('请确认货品已完成交付。');const expectedVersion=Number(form.dataset.orderEditVersion||0);if (isCloud) await model.confirmDelivery(data.orderId, '', expectedVersion); else await model.setStage(data.orderId, 'delivered',expectedVersion);if(model.state.orders.find(order=>order.id===data.orderId)?.stage!=='delivered')throw new Error('服务器响应未完整接收，请重试。'); closeOverlay(); render(); toast('已确认送达，门店端状态同步更新。'); }
+    if(form.id==='admin-cancel-order-form'){
+      await saveOrderInputs(data.orderId);
+      const current=model.state.orders.find(order=>order.id===data.orderId);
+      if(!current||!['pending','packing','ready','cancelled'].includes(current.stage))throw new Error('订单已开始配送或已撤销，不能再次撤销。');
+      const feedback=form.querySelector('[data-cancel-feedback]');if(feedback)feedback.textContent=t('处理中…');
+      if(current.stage!=='cancelled')await model.cancelStoreOrder(data.orderId,Number(data.version));
+      if(model.state.orders.find(order=>order.id===data.orderId)?.stage!=='cancelled')throw new Error('服务器响应未完整接收，请重试。');
+      if(form.isConnected)closeOverlay();render();notificationsUI?.refresh();toast(t('订单已撤销，原始记录已保留。'));
+    }
     if (form.id === 'packing-note-form') { await model.setPackingNote(data.orderId, data.productId, data.note, data.type,Number(form.dataset.orderEditVersion||0)); closeOverlay(); updatePacking(data.orderId); notificationsUI?.refresh(); toast(data.note.trim() ? '备注已保存。' : '备注已清除。'); }
-    if (form.id === 'issue-form') { const o = model.state.orders.find(o => o.id === data.orderId); if (!['pending', 'packing'].includes(o.stage)) throw new Error('仅待配货订单可记录配货异常。'); const issue = data.issue.trim(); if (!issue) throw new Error('请填写异常说明。'); await model.recordIssue(o.id, issue); closeOverlay();if(ui.orderId)updatePacking(o.id);else render();notificationsUI?.refresh();toast('缺货已记录并加入待办。'); }
+    if (form.id === 'issue-form') { const o = model.state.orders.find(o => o.id === data.orderId); if (!['pending', 'packing'].includes(o.stage)) throw new Error('仅待配货订单可记录配货异常。'); const issue = data.issue.trim(); if (!issue) throw new Error('请填写备注。'); await model.recordIssue(o.id, issue); closeOverlay();if(ui.orderId)updatePacking(o.id);else render();notificationsUI?.refresh();toast(t('备注已保存。')); }
     if (form.id === 'stock-form') { await model.setStock(data.productId, data.stock); closeOverlay(); render(); toast('可订库存已更新。'); }
     if (form.id === 'product-form') { if (form.dataset.saving) return; form.dataset.saving = 'true'; const submit = form.querySelector('[type=submit]'); submit.disabled = true; const image = await readProductImage(form.querySelector('[name=productImage]')?.files[0]); await model.addProduct({ ...data, image, description: data.description || '', icon: data.category === '蔬菜' ? '🥬' : data.category === '肉类' ? '🥩' : data.category === '丸滑类' ? '🍡' : '🥟' }); closeOverlay(); ui.query = ''; ui.category = '全部商品'; render(); toast('商品已创建。'); }
     if (form.id === 'import-form') await importProducts(data.csvText);
-  } catch (error) { if (form.id === 'product-form') { delete form.dataset.saving; form.querySelector('[type=submit]').disabled = false; } toast(error.message, 'error'); }
-  finally { delete form.dataset.submitting; if (submitButton) submitButton.disabled = false; }
+  } catch (error) { if (form.id === 'product-form') { delete form.dataset.saving; form.querySelector('[type=submit]').disabled = false; }if(form.id==='admin-cancel-order-form'){const feedback=form.querySelector('[data-cancel-feedback]');if(feedback)feedback.textContent=t(saveFailureLabel(error)==='结果待确认'?'保存结果待确认，可重试核实同一操作。':'保存失败，请重试。');} toast(error.message, 'error'); }
+  finally { delete form.dataset.submitting; if (submitButton) {submitButton.disabled = false;submitButton.removeAttribute('aria-busy');if(submitLabel!==undefined)submitButton.innerHTML=submitLabel;} }
 });
 window.addEventListener('popstate', event => {
   if (ui.role !== 'admin') return;
@@ -989,7 +1068,7 @@ window.addEventListener('popstate', event => {
   if (ui.page === 'overview') { ui.businessRange=['week','month','custom'].includes(params.get('range'))?params.get('range'):'month';ui.businessStart=params.get('from')||'';ui.businessEnd=params.get('to')||'';ui.businessDemo=params.has('demo')?params.get('demo')==='1':!isCloud; }
   if (ui.page === 'documents') { ui.settlementStore=params.get('store') || '';ui.settlementMonth=params.get('month') || '';ui.settlementView=params.get('tab') === 'monthly' ? 'monthly' : 'orders';ui.settlementDemo=params.get('demo') === '1'; }
   ui.quoteStore = params.get('store') || ui.quoteStore;
-  ui.date = previous?.date || params.get('date') || (ui.orderId && model.state.orders.find(order => order.id === ui.orderId)?.deliveryDate) || DEMO_DATE;
+  ui.date = previous?.date || params.get('date') || (ui.orderId && model.state.orders.find(order => order.id === ui.orderId)?.deliveryDate) || todayInTokyo();
   ui.status = previous?.status || 'all'; ui.query = previous?.query || ''; ui.mobile = false;
   render(); window.scrollTo({ top: previous?.scrollY || 0, behavior: 'instant' });
 });
@@ -1005,12 +1084,24 @@ window.addEventListener('storage', event => {
   render();
 });
 const pricingUI = createPricingUI({costFor:p=>businessUI.productCost(p),model,ui,escape,icon,button,money,modal,closeOverlay,render,toast,managementHeading,nav});
+const preorderUI=createPreorderUI({model,ui,principal:principal||{role:'admin',accountRole:'owner'},escape,money,button,icon,modal,closeOverlay,render,toast,nav});
 const storeUI = createStoreUI({pricingPicker:store=>pricingUI.picker(store), model, ui, isCloud, personalAccounts:Boolean(principal?.accountRole), canManageAccounts:principal?.accountRole==='owner', escape, icon, button, titleHeading, managementTabs, managementHeading, modal, storeAvatar, closeOverlay, render, toast });
 const businessUI = createBusinessUI({pricingSelector:store=>pricingUI.selector(store),pricingPicker:store=>pricingUI.picker(store), isCloud, model, ui, money, escape, icon, button, titleHeading, managementTabs, managementHeading, clientStoreSelect, cartPanel, qtyControl, cartTotal, cartItems, mobileCartBar, emptyState, modal, closeOverlay, activeStore, clientStoreHeader, statCard, render, nav, toast });
-const settlementUI = createSettlementUI({ model, ui, escape, money, icon, button, modal, activeStore, storeAvatar, company, statCard, emptyState, render, nav, toast, download, getDocumentProfile:isCloud?()=>cloudRequest('/api/document-profile'):null });
+const settlementUI = createSettlementUI({ model, ui, escape, money, icon, button, modal, closeOverlay, activeStore, storeAvatar, company, statCard, emptyState, render, nav, toast, download,
+  getDocumentProfile:isCloud?()=>cloudRequest('/api/document-profile'):()=>({issuer:{...(model.state.settings?.issuer||{})},version:model.state.settings?.issuerVersion||0}),
+  saveDocumentProfile:async body=>{
+    if(isCloud)return cloudRequest('/api/document-profile',body);
+    if(model.setDocumentProfile)return model.setDocumentProfile(body);
+    const version=model.state.settings?.issuerVersion||0;
+    if(body.version!==version)throw new Error('发行资料已更新，请重新打开后再保存。');
+    model.state.settings={...model.state.settings,issuer:{...body.issuer},issuerVersion:version+1};model.save();return {issuer:{...body.issuer},version:version+1};
+  },
+  canEditDocumentProfile:()=>ui.role==='admin'&&(!isCloud||principal.accountRole==='owner'),canEditDocumentNote:()=>ui.role==='admin',
+  saveDocumentNote:(id,note,version)=>model.setOrderDocumentNote(id,note,version),
+});
 const storeOrderEditor=createStoreOrderEditor({model,ui,activeStore,escape,money,button,modal,closeOverlay,render,toast,draftScope:principal?[principal.tenantId,principal.userId,principal.storeId].join(':'):'preview'});
-const dailyOrdersUI=createDailyOrdersUI({model,ui,escape,money,button,icon,storeAvatar,activeStore,render,emptyState,exportRecord:settlementUI.exportRecord,storeOrderActions:storeOrderEditor.actions});
-const dispatchUI=createDispatchUI({model,ui,principal,isCloud,today:DEMO_DATE,escape,money,button,icon,titleHeading,request:cloudRequest,render,modal,closeOverlay,exportRecords:settlementUI.exportRecords,printRecords:settlementUI.printRecords});
+const dailyOrdersUI=createDailyOrdersUI({model,ui,escape,money,button,icon,storeAvatar,activeStore,render,modal,emptyState,exportRecord:settlementUI.exportRecord,exportRecords:settlementUI.exportRecords,storeOrderActions:storeOrderEditor.actions});
+const dispatchUI=createDispatchUI({model,ui,principal,isCloud,getToday:todayInTokyo,escape,money,button,icon,titleHeading,request:cloudRequest,render,modal,closeOverlay,exportRecords:settlementUI.exportRecords,printRecords:settlementUI.printRecords});
 setCalendarDayCountsProvider(createOrderCalendarProvider({model,ui,principal,isCloud,request:cloudRequest}));
 for(const type of ['paste','dragenter','dragover','dragleave','drop'])document.addEventListener(type,event=>{
   if(dispatchAllowed())dispatchUI.handleTransfer(event);
@@ -1069,6 +1160,29 @@ const flowUI = createFlowUI({
   },
 });
 document.addEventListener('keydown', event => {overviewUI.handleKeydown(event);tasksUI.handleKeydown(event);});
+let lastCalendarDay=todayInTokyo(),lastDeliveryMinimum=earliestStoreDeliveryDate(),manualOrderDateDay='';
+function refreshDateDefaults(){
+  const day=todayInTokyo(),earliest=earliestStoreDeliveryDate(),newDay=day!==lastCalendarDay;
+  if(!newDay&&earliest===lastDeliveryMinimum)return;
+  if(document.hidden||model.pending||ui.cartSubmitting||overlay.firstChild||document.querySelector('.ui-calendar, .ui-select-menu')||hasLocalDraftEditor()||document.activeElement?.matches('input,textarea,select,.ui-select-trigger'))return;
+  lastCalendarDay=day;lastDeliveryMinimum=earliest;
+  if(newDay&&!ui.orderId&&manualOrderDateDay!==day){
+    ui.date=day;
+    if(new URLSearchParams(location.search).has('date'))saveDateSelection(day);
+  }
+  if(ui.role==='client'){
+    const saved=model.state.cartDeliveryDate;
+    const next=newDay?cartDateForVisit(model.state):storeDeliveryDeadline(saved)!==null&&saved>=earliest?saved:earliest;
+    if(next!==saved){model.state.cartDeliveryDate=next;model.save();}
+  }
+  if(newDay)dispatchUI.refreshDefaultDate();
+  // Re-render list/default controls, never replace a historical detail editor.
+  if(!ui.orderId)render();
+}
+window.addEventListener('focus',refreshDateDefaults);
+document.addEventListener('visibilitychange',refreshDateDefaults);
+document.addEventListener('focusout',()=>setTimeout(refreshDateDefaults,0));
+setInterval(refreshDateDefaults,30000);
 render();notificationsUI.refresh();
 if(pageParams.get('flow')==='1')flowUI.open();
 

@@ -1,3 +1,4 @@
+import {handleDocumentFiles} from './document-files.js';
 import {handleFlow} from './flow-service.js';
 import {handlePlatformFlow,getUIFeatures} from './flow-control.js';
 import {handleAccounts,getIdentity,getStoreMasterCode,ensureMaster,accountMutationGuard} from './accounts.js';
@@ -92,7 +93,7 @@ export default {
       if (path.startsWith('/api/auth/')) return json({error:'请使用新的登录入口。'},410);
       // Read markers and their identity check share a session beginning at the
       // primary, so suspended accounts and recent events are not read stale.
-      const notificationRoute = path === '/api/notifications' || path === '/api/notifications/read' || path === '/api/ui-features' || path === '/api/order-calendar';
+      const notificationRoute = path === '/api/notifications' || path === '/api/notifications/read' || path === '/api/ui-features' || path === '/api/order-calendar' || path.startsWith('/api/document-files');
       const requestEnv = notificationRoute && env.DB.withSession ? { ...env, DB: env.DB.withSession('first-primary') } : env;
       const principal = await getIdentity(request,requestEnv);
       if (!principal) return json({error:'请先登录。'},401);
@@ -103,6 +104,7 @@ export default {
         return json(await markNotificationsRead(requestEnv.DB,principal,await readJSON(request,8192)));
       }
       if (principal.role==='platform') return json({error:'平台账号请使用客户管理入口。'},403);
+      if(path==='/api/document-files'||path.startsWith('/api/document-files/')){if(request.method==='POST')mutationOrigin(request,env);return await handleDocumentFiles(request,requestEnv,principal,{writeGuard:request.method==='POST'?await accountMutationGuard(request,requestEnv,principal):undefined});}
       if (request.method === 'GET' && path === '/api/state') return json({...await getState(env.DB,principal),principal});
       if (request.method === 'GET' && path === '/api/order-calendar') return json(await getOrderCalendar(requestEnv.DB,principal,new URL(request.url).searchParams));
       if (request.method === 'GET' && path === '/api/document-profile') return json(await getDocumentProfile(env.DB,principal));

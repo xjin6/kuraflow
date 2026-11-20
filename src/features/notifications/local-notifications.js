@@ -79,7 +79,10 @@ export function createLocalNotifications({ model, actorId = 'local-admin', actor
     const cursor = Number(before);
     const filtered = visible.filter(event => (filter !== 'unread' || !read.has(event.id)) && (!positive(cursor) || event.id < cursor)).sort((a, b) => b.id - a.id);
     const selected = filtered.slice(0, pageSize);
-    return { items: selected.map(event => ({ ...clone(event), read: read.has(event.id), currentStatus: notificationCurrentStatus(event, model.state) })),
+    const project=event=>{const order=model.state.orders.find(order=>order.id===(event.orderId||event.targetId));return { ...clone(event), read: read.has(event.id), currentStatus: notificationCurrentStatus(event, model.state),...(order?{storeName:model.getStore?.(order.storeId)?.name||'',deliveryDate:order.deliveryDate||''}:{})};};
+    const attentionItems=positive(cursor)?[]:visible.filter(event=>!read.has(event.id)&&['order_submitted','order_updated','order_cancelled'].includes(event.kind)
+      &&(event.kind==='order_cancelled'||notificationCurrentStatus(event,model.state)?.resolved===false)).sort((a,b)=>b.id-a.id).slice(0,pageSize).map(project);
+    return { items: selected.map(project), attentionItems,
       unreadCount, latestId: visible.reduce((maximum, event) => Math.max(maximum, event.id), 0),
       hasMore: filtered.length > selected.length, nextCursor: filtered.length > selected.length ? selected.at(-1).id : null,
       ...(persistenceWarning ? { persistenceWarning } : {}) };

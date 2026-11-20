@@ -1,3 +1,4 @@
+import {matchesSearch} from '../../shared/search-text.js';
 import {mp, mj, me, t, tx, ta, setI18nText} from "../../i18n/index.js";
 export function createPricingUI(ctx){
   const {model,ui,escape:esc,icon,button,money,modal,closeOverlay,render,toast,managementHeading}=ctx;
@@ -52,7 +53,7 @@ export function createPricingUI(ctx){
     const members=plan?model.getStores().filter(s=>s.quotePlanId===plan.id):[];
     const groups=[{id:'available',available:true,label:'可报价商品'},{id:'unavailable',available:false,label:'不可用商品'}].map(group=>{
       const all=products.filter(p=>Boolean(plan&&model.isQuotePlanProductAvailable(plan.id,p.id))===group.available);
-      return {...group,all,list:all.filter(p=>(p.name+' '+p.spec+' '+(p.sku||'')).toLowerCase().includes(query))};
+      return {...group,all,list:all.filter(p=>matchesSearch(query,p.name,p.spec,p.sku))};
     });
     return managementHeading('products','pricing',button(tx('新建报价方案'),'new-quote-plan','primary','','plus'))+`<section class="section-card pricing-workspace"><div class="pricing-toolbar"><div class="tabs pricing-plan-tabs" role="tablist" ${ta('aria-label','报价方案')}>${plans.map(p=>`<button type="button" class="tab ${plan?.id===p.id?'active':''}" role="tab" aria-selected="${plan?.id===p.id}" data-action="select-quote-plan" data-id="${esc(p.id)}">${esc(p.name)}<span>${tx('{0} 店',[model.getStores().filter(s=>s.quotePlanId===p.id).length])}</span></button>`).join('')||`<strong>${tx('暂无报价方案')}</strong>`}</div><div class="pricing-plan-actions">${model.getQuotePlans(true).some(p=>p.deletedAt)?button(tx('已删除报价'),'deleted-quote-plans','ghost'):''}${plan?`<button type="button" class="icon-button" data-action="rename-quote-plan" data-id="${esc(plan.id)}" ${ta('aria-label','修改方案名称')}>${icon('edit')}</button>${button(tx('关联门店 · {0}',[members.length]),'quote-plan-members','secondary',`data-id="${esc(plan.id)}"`,'store')}`:`<span>${tx('先创建一个报价方案')}</span>`}</div></div>
       <div class="pricing-products-toolbar"><span>${tx('{0} 个商品',[products.length])}</span><label class="search-box catalogue-search">${icon('search')}<input id="catalogue-search" ${ta('aria-label','搜索商品')} ${ta('placeholder','搜索商品、规格')} value="${esc(ui.query)}"></label></div>

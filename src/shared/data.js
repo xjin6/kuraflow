@@ -1,4 +1,7 @@
-import {deliveryItems} from './fulfillment.js';
+import {publicDocumentIssuer,issuerFromSettings} from './document-issuer.js';
+import {CURRENT_DOCUMENT_ROUNDING_POLICY} from './document-templates.js';
+import {createQuantityLedger,adjustQuantityLedger,redeemQuantityLedger} from './preorder-ledger.js';
+import {deliveryItems,deliveryQuantity,deliveryBaseQuantity,shortageQuantity} from './fulfillment.js';
 import {dispatchName} from './dispatch-name.js';
 import {
   materialProducts, materialStores, materialPrices, materialQuoteMeta,
@@ -539,7 +542,7 @@ export class KitchenModel {
     if (!product) throw new Error('商品不存在。');
     const quantity = this.state.orders.filter(order => ['pending', 'packing', 'ready', 'delivering'].includes(order.stage))
       .reduce((total, order) => total + deliveryItems(order).filter(item => item.productId === productId)
-        .reduce((lineTotal, item) => lineTotal + (item.baseQty ?? item.qty), 0), 0);
+        .reduce((lineTotal, item) => lineTotal + deliveryBaseQuantity(item), 0), 0);
     return roundQuantity(quantity, product.unit);
   }
   getWarehouseStock(productId) {
@@ -616,7 +619,7 @@ export class KitchenModel {
     return {price,taxBasis:meta.taxBasis || 'unspecified',taxRate:meta.taxRate ?? null,source:clone(meta.source ?? null),kind:meta.kind || (price === null ? 'unquoted' : 'reference')};
   }
   orderSubtotal(order) {
-    return roundMoney(deliveryItems(order).reduce((sum, item) => sum + (isBlank(item.price) ? 0 : roundMoney(item.qty * item.price)), 0));
+    return roundMoney(deliveryItems(order).reduce((sum, item) => sum + (isBlank(item.price) ? 0 : roundMoney(deliveryQuantity(item) * item.price)), 0));
   }
   orderTotal(order) { return this.orderSubtotal(order); }
   orderUnquotedCount(order) { return deliveryItems(order).filter(item => item.qty > 0 && isBlank(item.price)).length; }
@@ -627,7 +630,7 @@ export class KitchenModel {
   orderTax(order) {
     if (!this.orderTaxKnown(order)) return null;
     return roundMoney(deliveryItems(order).reduce((sum, item) => {
-      const amount = roundMoney(item.qty * item.price);
+      const amount = roundMoney(deliveryQuantity(item) * item.price);
       // Match the settled/PDF line arithmetic; rounding only the final tax
       // sum can disagree with the sum of the already-rounded line taxes.
       const tax = roundMoney(item.taxBasis === 'exclusive' ? amount * item.taxRate : amount - amount / (1 + item.taxRate));
@@ -826,7 +829,7 @@ export class KitchenModel {
   releaseStoreOrderReservations(order) {
     for (const item of deliveryItems(order)) {
       const product = this.getProduct(item.productId), factor = this.savedOrderLineFactor(item);
-      const base = item.baseQty == null ? Number(item.qty) / factor : Number(item.baseQty);
+      const base = deliveryBaseQuantity(item);
       if (!Number.isFinite(base) || base <= 0) throw new Error('原订单库存数量不明确，请联系厨房。');
       const stock = this.getStock(item.productId), allocation = this.getAllocation(order.storeId,item.productId);
       if (stock !== null) {
@@ -871,7 +874,8 @@ export class KitchenModel {
       const sameUnit = old && unit === (old.unit || product.unit);
       const lineChanged = !sameUnit || qty !== old.qty;
       const excluded = old?.shortageExcluded === true && !lineChanged;
-      const increasing = !sameUnit || qty > old.qty || old?.shortageExcluded === true && lineChanged;
+      const missing = !lineChanged ? shortageQuantity(old) : 0;
+      const increasing = !sameUnit || lineChanged && qty > deliveryQuantity(old);
       let quote, factor;
       if (increasing) {
         if (product.deletedAt) throw new Error('商品已删除，不能增加订货数量。');
@@ -885,19 +889,20 @@ export class KitchenModel {
       } else factor = trial.getUnitFactor(productId,unit);
       const baseQty = sameUnit && qty === old.qty && old.baseQty != null ? Number(old.baseQty) : roundQuantity(qty / factor,product.unit);
       if (!Number.isFinite(baseQty) || baseQty <= 0) throw new Error('订购数量过小，无法按当前库存精度换算。');
+      const reservedBase=roundQuantity(baseQty*(qty-missing)/qty,product.unit);
       const stock = trial.getStock(productId), available = trial.getOrderableStock(order.storeId,productId);
       // Archived products can be retained or reduced; they cannot be added.
       const orderable = product.deletedAt && sameUnit ? trial.getAllocation(order.storeId,productId) : available;
-      if (!excluded && (stock !== null && baseQty > stock + trial.inventoryTolerance(productId,baseQty,stock) || orderable !== null && baseQty > orderable + trial.inventoryTolerance(productId,baseQty,orderable))) throw new Error('库存或门店额度不足，请调整订货数量。');
-      if (!excluded && stock !== null && roundQuantity(Math.max(0,stock - baseQty),product.unit) >= stock) throw new Error('订购数量过小，无法按当前库存精度换算。');
+      if (!excluded && (stock !== null && reservedBase > stock + trial.inventoryTolerance(productId,reservedBase,stock) || orderable !== null && reservedBase > orderable + trial.inventoryTolerance(productId,reservedBase,orderable))) throw new Error('库存或门店额度不足，请调整订货数量。');
+      if (!excluded && stock !== null && roundQuantity(Math.max(0,stock - reservedBase),product.unit) >= stock) throw new Error('订购数量过小，无法按当前库存精度换算。');
       const line = sameUnit ? {...clone(old),qty,baseQty,perBase:factor} : {
         productId,productName:product.name,spec:product.spec || '',category:product.category || '',qty,baseQty,unit,perBase:factor,
         price:quote.price,taxBasis:quote.taxBasis,taxRate:quote.taxRate,quoteSource:quote.source,quoteKind:quote.kind,packedQty:0,
       };
       if (lineChanged) {
         line.packedQty = 0;line.packingConfirmed = false;line.packingVersion = nextPackingVersion(productId);
-        if (old?.shortageExcluded === true) {
-          line.shortageExcluded = false;line.shortageUpdatedAt = stamp;delete line.shortageUpdatedBy;
+        if (old?.shortageExcluded === true || shortageQuantity(old)>0) {
+          line.shortageExcluded = false;line.shortageQty=0;line.shortageUpdatedAt = stamp;delete line.shortageUpdatedBy;
           line.packingIssue = {...old.packingIssue,type:'shortage',status:'resolved',resolution:'store_amended',updatedAt:stamp,resolvedAt:stamp};
         }
         syncPackingIssues(trialOrder,line,false,stamp);
@@ -905,12 +910,12 @@ export class KitchenModel {
       items.push(line);
       if (excluded) continue;
       if (stock !== null) {
-        trial.state.inventory[productId] = roundQuantity(Math.max(0,stock - baseQty),product.unit);
+        trial.state.inventory[productId] = roundQuantity(Math.max(0,stock - reservedBase),product.unit);
         product.stock = trial.state.inventory[productId];
       }
       const allocation = trial.getAllocation(order.storeId,productId);
       if (allocation !== null) {
-        const remaining = roundQuantity(Math.max(0,allocation - baseQty),product.unit);
+        const remaining = roundQuantity(Math.max(0,allocation - reservedBase),product.unit);
         if (remaining >= allocation) throw new Error('订购数量过小，无法按当前库存精度换算。');
         trial.state.storeAllocations[order.storeId][productId] = remaining;
       }
@@ -962,7 +967,12 @@ export class KitchenModel {
       if(!Object.hasOwn(cart,id)||!(Number(cart[id])>0))throw new Error('本次品名包含未选择的商品。');
       cleanNames[id]=dispatchName(name);
     }
+    const entryMode=source?.entryMode??'pending';if(!['pending','ready'].includes(entryMode))throw new Error('请选择有效的录入方式。');
+    const documentNote=source?.documentNote??'';if(typeof documentNote!=='string'||documentNote.length>1000||/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(documentNote))throw new Error('单据备注请填写有效文字，最多 1000 字。');
     const order=this.buildOrder(storeId,cart,deliveryDate,note,units,true,overrides);
+    order.documentNote=documentNote.trim();order.documentTemplate=source?.documentTemplate||'general';
+    if(entryMode==='ready'){for(const line of order.items){line.packedQty=deliveryQuantity(line);line.packingConfirmed=true;}order.stage='ready';order.readyAt=new Date().toISOString();}
+
     for(const line of order.items)if(Object.hasOwn(cleanNames,line.productId))line.productName=cleanNames[line.productId];
     order.entrySource=clone(source);order.origin='assisted_entry';
     this.save();return order;
@@ -1006,7 +1016,10 @@ export class KitchenModel {
     const order = {
       id: `${prefix}${String(sequence).padStart(2, '0')}`, storeId, date: DEMO_DATE, deliveryDate,
       submittedAt: new Date().toISOString(), stage: 'pending', isDemo: true, origin: 'manual_preview', note: String(note).trim(), items,
+      documentRoundingPolicy: CURRENT_DOCUMENT_ROUNDING_POLICY,
     };
+    if(this.documentIssuer){order.documentIssuer={version:this.documentIssuer.version,issuer:publicDocumentIssuer(this.documentIssuer.issuer)};}
+    else if(this.state.settings?.issuer){order.documentIssuer={version:this.state.settings.issuerVersion||0,issuer:issuerFromSettings(this.state.settings,company)};}
     // Rejecting any line must preserve the whole draft and inventory.
     for (const item of items) {
       const stock = this.getStock(item.productId);
@@ -1031,7 +1044,7 @@ export class KitchenModel {
     if (order.stage === stage) return order;
     if (order.stage === 'delivered') throw new Error('已送达订单不能修改。');
     if (STAGES.indexOf(stage) !== STAGES.indexOf(order.stage) + 1) throw new Error('请按待配货 → 配货中 → 待配送 → 配送中 → 已送达的顺序更新。');
-    if (['ready', 'delivering', 'delivered'].includes(stage) && (!deliveryItems(order).length || deliveryItems(order).some(item => item.packedQty !== item.qty || item.packingConfirmed === false))) {
+    if (['ready', 'delivering', 'delivered'].includes(stage) && (!deliveryItems(order).length || deliveryItems(order).some(item => item.packedQty !== deliveryQuantity(item) || item.packingConfirmed === false))) {
       throw new Error('尚有商品未配齐，请核对每项数量后再更新配送状态。');
     }
     order.stage = stage;
@@ -1054,7 +1067,7 @@ export class KitchenModel {
     if (!item) throw new Error('订单中没有这项商品。');
     if(item.shortageExcluded)throw new Error('请先恢复配货，再确认这项商品。');
     const packedQty = quantity(rawQty, item.unit || this.getProduct(productId)?.unit, '配货数量');
-    if (packedQty > item.qty) throw new Error(`配货数量不能超过订货数量 ${item.qty}。`);
+    if (packedQty > deliveryQuantity(item)) throw new Error(`配货数量不能超过订货数量 ${item.qty}。`);
     if (item.packedQty !== packedQty) item.packingConfirmed = false;
     item.packedQty = packedQty;
     if (packedQty > 0 && order.stage === 'pending') order.stage = 'packing';
@@ -1073,7 +1086,7 @@ export class KitchenModel {
     const item = order.items.find(line => line.productId === productId);
     if (!item) throw new Error('订单中没有这项商品。');
     if(item.shortageExcluded)throw new Error('请先恢复配货，再确认这项商品。');
-    if (item.packedQty !== item.qty) throw new Error('实配数量尚未补全，请先填写全部配货数量。');
+    if (item.packedQty !== deliveryQuantity(item)) throw new Error('实配数量尚未补全，请先填写全部配货数量。');
     if (isPackingShortage(item) && !item.packingIssue) {
       const now = new Date().toISOString();
       item.packingIssue = { type: 'shortage', status: 'open', reportedAt: now, updatedAt: now };
@@ -1101,7 +1114,7 @@ export class KitchenModel {
       const now = new Date().toISOString();
       item.packingIssue = { type: 'shortage', status: 'open', reportedAt: now, updatedAt: now };
     }
-    item.packedQty = done ? item.qty : 0;
+    item.packedQty = done ? deliveryQuantity(item) : 0;
     item.packingConfirmed = done;
     if (done && order.stage === 'pending') order.stage = 'packing';
     syncPackingIssues(order, item, done);
@@ -1110,33 +1123,87 @@ export class KitchenModel {
     return order;
   }
 
-  setPackingShortage(orderId,productId,excluded,expectedVersion) {
-    if(typeof excluded!=='boolean'||!Number.isSafeInteger(expectedVersion)||expectedVersion<0)throw new Error('缺货操作参数不正确。');
+  setPackingShortage(orderId,productId,excluded,expectedVersion,expectedOrderVersion) {
+    if(typeof excluded!=='boolean')throw new Error('缺货操作参数不正确。');
+    const item=this.state.orders.find(o=>o.id===orderId)?.items.find(line=>line.productId===productId);
+    if(!item)throw new Error('订单中没有这项商品。');
+    return this.setPackingShortfall(orderId,productId,excluded?item.qty:0,expectedVersion,expectedOrderVersion);
+  }
+  setPackingShortfall(orderId,productId,missingQty,expectedVersion,expectedOrderVersion) {
     const order=this.state.orders.find(row=>row.id===orderId);
     if(!order)throw new Error('订单不存在。');
+    if(expectedOrderVersion!==undefined)this.checkEditVersion(order.editVersion,expectedOrderVersion);
     if(!['pending','packing'].includes(order.stage))throw new Error('订单已进入配送流程，不能修改配货状态。');
     const item=order.items.find(row=>row.productId===productId),product=this.getProduct(productId);
     if(!item||!product)throw new Error('订单中没有这项商品。');
-    if((item.packingVersion||0)!==expectedVersion)throw Object.assign(new Error('配货状态已更新，请刷新后重试。'),{status:409,publicError:true});
-    if(Boolean(item.shortageExcluded)===excluded)return order;
-    if(!excluded&&product.deletedAt)throw new Error('商品已删除，无法恢复配货。');
-    const base=Number(item.baseQty??(item.qty/(item.perBase||this.getUnitFactor(productId,item.unit||product.unit))));
-    if(!Number.isFinite(base)||base<=0)throw new Error('商品库存换算不明确，无法修改配货。');
+    if(!Number.isSafeInteger(expectedVersion)||expectedVersion<0||(item.packingVersion||0)!==expectedVersion)throw Object.assign(new Error('配货状态已更新，请刷新后重试。'),{status:409,publicError:true});
+    if(!['number','string'].includes(typeof missingQty)||isBlank(missingQty))throw new Error('请填写有效的缺货数量。');
+    const missing=quantity(missingQty,item.unit||product.unit,'缺货数量');
+    if(missing>item.qty)throw new Error('缺货数量不能超过订购数量。');
+    if(missing===shortageQuantity(item))return order;
+    const oldBase=deliveryBaseQuantity(item),factor=this.savedOrderLineFactor(item);
+    const fullBase=Number(item.baseQty??(item.qty/factor));
+    if(!Number.isFinite(fullBase)||fullBase<=0)throw new Error('商品库存换算不明确，无法修改配货。');
+    const nextBase=roundQuantity(fullBase*(item.qty-missing)/item.qty,product.unit),delta=roundQuantity(oldBase-nextBase,product.unit);
     const stock=this.getStock(productId),allocation=this.getAllocation(order.storeId,productId);
-    if(!excluded){
-      const available=this.getOrderableStock(order.storeId,productId);
-      if((stock!==null&&base>stock+this.inventoryTolerance(productId,base,stock))||(available!==null&&base>available+this.inventoryTolerance(productId,base,available)))throw new Error('库存或门店额度不足，无法恢复配货。');
+    if(delta<0){
+      if(product.deletedAt)throw new Error('商品已删除，无法恢复配货。');
+      const needed=-delta,available=this.getOrderableStock(order.storeId,productId);
+      if((stock!==null&&needed>stock+this.inventoryTolerance(productId,needed,stock))||(available!==null&&needed>available+this.inventoryTolerance(productId,needed,available)))throw new Error('库存或门店额度不足，无法恢复配货。');
     }
-    const delta=excluded?base:-base;
-    const nextStock=stock===null?null:quantity(Math.max(0,roundQuantity(stock+delta,product.unit)),product.unit,'库存');
-    const nextAllocation=allocation===null?null:quantity(Math.max(0,roundQuantity(allocation+delta,product.unit)),product.unit,'门店额度');
+    const nextStock=stock===null?null:roundQuantity(Math.max(0,stock+delta),product.unit),nextAllocation=allocation===null?null:roundQuantity(Math.max(0,allocation+delta),product.unit);
+    if([nextStock,nextAllocation].some(n=>n!==null&&(!Number.isFinite(n)||n>Number.MAX_SAFE_INTEGER/1000)))throw new Error('库存数量超出可保存范围，请联系厨房。');
     if(nextStock!==null){this.state.inventory[productId]=nextStock;product.stock=nextStock;}
     if(nextAllocation!==null)this.state.storeAllocations[order.storeId][productId]=nextAllocation;
     const stamp=new Date().toISOString();
-    item.shortageExcluded=excluded;item.shortageUpdatedAt=stamp;item.packingVersion=expectedVersion+1;
+    order.editVersion=(order.editVersion||0)+1;
+    item.shortageQty=missing;item.shortageExcluded=missing===Number(item.qty);item.shortageUpdatedAt=stamp;item.packingVersion=expectedVersion+1;
     item.packedQty=0;item.packingConfirmed=false;
-    item.packingIssue={...item.packingIssue,type:'shortage',status:excluded?'open':'resolved',reportedAt:item.packingIssue?.reportedAt||stamp,updatedAt:stamp,...(!excluded?{resolution:'restored',resolvedAt:stamp}:{})};
+    item.packingIssue={...item.packingIssue,type:'shortage',status:missing>0?'open':'resolved',reportedAt:item.packingIssue?.reportedAt||stamp,updatedAt:stamp,...(!missing?{resolution:'restored',resolvedAt:stamp}:{})};
     this.save();return order;
+  }
+  preorderEventMeta(id){return {id,eventId:crypto.randomUUID(),at:new Date().toISOString(),actorId:this.mutationActor||'local-preview'};}
+  savePreorderLedger(ledger){
+    const rows=[...(this.state.preorderLedgers||[])],at=rows.findIndex(row=>row.id===ledger.id);
+    if(at<0)rows.push(ledger);else rows[at]=ledger;
+    if(new TextEncoder().encode(JSON.stringify(rows)).length>524288)throw new Error('预购台账数据已达当前容量，请联系平台归档。');
+    this.state.preorderLedgers=rows;this.save();return ledger;
+  }
+  createPreorderLedger(value){
+    const store=this.getStore(value?.storeId),product=this.getProduct(value?.productId);
+    if(!store||store.deletedAt||!product||product.deletedAt)throw new Error('请选择有效的门店和商品。');
+    this.requireSaleUnit(product.id,value.unit);
+    const id='preorder-'+crypto.randomUUID(),ledger=createQuantityLedger({...value,productName:product.name,perBase:this.getUnitFactor(product.id,value.unit)},this.preorderEventMeta(id),this.state.preorderLedgers||[]);
+    return this.savePreorderLedger(ledger);
+  }
+  adjustPreorderLedger(id,changes,expectedVersion){
+    const ledger=this.state.preorderLedgers?.find(row=>row.id===id);if(!ledger)throw new Error('预购台账不存在。');
+    return this.savePreorderLedger(adjustQuantityLedger(ledger,changes,expectedVersion,this.preorderEventMeta()));
+  }
+  redeemPreorderLedger(id,selection,expectedVersion){
+    const ledger=this.state.preorderLedgers?.find(row=>row.id===id);if(!ledger)throw new Error('预购台账不存在。');
+    const order=this.state.orders.find(row=>row.id===selection?.orderId);
+    return this.savePreorderLedger(redeemQuantityLedger(ledger,order,selection.lineIndex,expectedVersion,this.preorderEventMeta(),this.state.preorderLedgers||[]));
+  }
+
+  setOrderDocumentTemplate(orderId,template,expectedVersion){
+    const order=this.state.orders.find(row=>row.id===orderId);if(!order)throw new Error('订单不存在。');this.checkEditVersion(order.editVersion,expectedVersion);
+    if(order.stage==='cancelled')throw new Error('已撤销订单不能修改纳品书模板。');
+    if(!['general','beverage-split'].includes(template))throw new Error('请选择有效的纳品书模板。');
+    if((order.documentTemplate??order.entrySource?.documentTemplate??'general')===template)return order;
+    order.documentTemplate=template;order.editVersion=(order.editVersion||0)+1;order.updatedAt=new Date().toISOString();this.save();return order;
+  }
+  setOrderDocumentNote(orderId,note,expectedVersion){
+    const order=this.state.orders.find(row=>row.id===orderId);if(!order)throw new Error('订单不存在。');
+    this.checkEditVersion(order.editVersion,expectedVersion);
+    if(order.stage==='cancelled')throw new Error('已撤销订单不能修改纳品书备注。');
+    if(typeof note!=='string'||note.length>1000||/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(note))throw new Error('单据备注请填写有效文字，最多 1000 字。');
+    if((order.documentNote||'')===note.trim())return order;
+    order.documentNote=note.trim();order.editVersion=(order.editVersion||0)+1;order.updatedAt=new Date().toISOString();this.save();return order;
+  }
+  setDocumentProfile(value){
+    if(value.version!==(this.state.settings?.issuerVersion||0))throw new Error('开票资料已更新，请刷新后重试。');
+    this.state.settings={...this.state.settings,issuer:clone(value.issuer),issuerVersion:value.version+1};this.save();return {issuer:clone(value.issuer),version:value.version+1};
   }
 
   setPackingNote(orderId, productId, note, type) {

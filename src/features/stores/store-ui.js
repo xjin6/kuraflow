@@ -1,3 +1,4 @@
+import {matchesSearch} from '../../shared/search-text.js';
 import {IMAGE_ACCEPT,readLocalImage,cropJPEG} from '../../ui/image-file.js';
 import {t, tx, ta, translatedError, setI18nText} from "../../i18n/index.js";
 import {storeDirectoryCard,storeCardAddress} from '../../ui/directory-card.js';
@@ -13,7 +14,7 @@ export function createStoreUI(ctx) {
   const copyIcon = id => `<button type="button" class="icon-button store-code-copy-icon" data-action="copy-store-code" data-id="${esc(id)}" ${ta("aria-label", "复制门店识别码")} ${ta("title", "复制识别码")}>${icon('copy')}</button>`;
 
   function storesPage() {
-    const stores = model.getStores().filter(store => [store.name, store.city, store.address, store.contact].join(' ').toLowerCase().includes(ui.query.toLowerCase()));
+    const stores = model.getStores().filter(store => matchesSearch(ui.query,store.name,store.city,store.address,store.contact));
     if (isCloud && canReadMaster) queueMicrotask(() => stores.filter(store => !store.accessCode && !codeCache.has(store.id)).forEach(store => {
       resolveCode(store).then(code => {
         document.querySelectorAll('[data-store-code]').forEach(node => { if (node.dataset.storeCode === store.id) node.textContent = code; });

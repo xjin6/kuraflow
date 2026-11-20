@@ -37,18 +37,37 @@ export function readDelimited(text,delimiter=','){
   if(quoted)error('表格引号未闭合，请检查文件。');if(cell||row.length){finish();rows.push(row);}
   return checkedText(rows.map((r,i)=>`行 ${i+1}: ${r.join(' | ')}`).join('\n'));
 }
-function jpeg(canvas){
+function jpeg(canvas,maxLength=290000){
   let quality=.86,result='';
   for(let attempt=0;attempt<12;attempt++){
-    result=canvas.toDataURL('image/jpeg',quality).split(',')[1];if(result.length<=290000)return {mimeType:'image/jpeg',data:result};
+    result=canvas.toDataURL('image/jpeg',quality).split(',')[1];if(result.length<=maxLength)return {mimeType:'image/jpeg',data:result};
     if(quality>.5)quality-=.12;else{const small=document.createElement('canvas');small.width=Math.max(1,Math.floor(canvas.width*.8));small.height=Math.max(1,Math.floor(canvas.height*.8));small.getContext('2d').drawImage(canvas,0,0,small.width,small.height);canvas=small;}
   }error('图片过大，请裁剪后上传。');
 }
+export function imagePartRegions(width,height){
+  if(!Number.isFinite(width)||!Number.isFinite(height)||width<1||height<1)error('图片无法读取。');
+  // Split tall chat captures before downscaling. Each source pixel is covered
+  // once, so the bottom of a long screenshot cannot silently disappear.
+  const vertical=height>width*1.8,horizontal=width>height*1.8;
+  if(!vertical&&!horizontal)return [{x:0,y:0,width,height}];
+  const short=vertical?width:height,scale=Math.min(1,1800/short),extent=Math.max(1,Math.floor(1800/scale));
+  const count=Math.ceil((vertical?height:width)/extent);
+  if(count>limits.images)error('长图分段超过 6 张，请拆分图片后上传。');
+  return Array.from({length:count},(_,index)=>vertical?{x:0,y:index*extent,width,height:Math.min(extent,height-index*extent)}:{x:index*extent,y:0,width:Math.min(extent,width-index*extent),height});
+}
 async function readImage(file,signal){
-  const image=await readLocalImage(file,{signal,maxSide:1800});
-  const canvas=document.createElement('canvas');canvas.width=image.naturalWidth;canvas.height=image.naturalHeight;
-  try{canvas.getContext('2d').drawImage(image,0,0);return [{label:'图片 1',text:'',image:jpeg(canvas)}];}
-  finally{image.src='';canvas.width=canvas.height=1;}
+  return readLocalImage(file,{signal,onDecoded:image=>{
+    const regions=imagePartRegions(image.naturalWidth,image.naturalHeight),budget=Math.min(290000,Math.floor((limits.payloadBytes-60000)/regions.length));
+    const canvas=document.createElement('canvas');
+    try{return regions.map((region,index)=>{
+      signal?.throwIfAborted();const scale=Math.min(1,1800/Math.max(region.width,region.height));
+      canvas.width=Math.max(1,Math.round(region.width*scale));canvas.height=Math.max(1,Math.round(region.height*scale));
+      const context=canvas.getContext('2d');if(!context)error('图片无法读取。');
+      context.fillStyle='#fff';context.fillRect(0,0,canvas.width,canvas.height);
+      context.drawImage(image,region.x,region.y,region.width,region.height,0,0,canvas.width,canvas.height);
+      return {label:regions.length===1?'图片 1':`图片 1 · 分段 ${index+1}/${regions.length}`,text:'',image:jpeg(canvas,budget)};
+    });}finally{canvas.width=canvas.height=1;}
+  }});
 }
 async function readPDF(bytes,signal,onProgress){
   const url='/public/vendor/pdfjs/pdf.mjs',pdfjs=await import(url);pdfjs.GlobalWorkerOptions.workerSrc='/public/vendor/pdfjs/pdf.worker.min.mjs';

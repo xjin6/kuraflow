@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { KitchenModel } from '../../src/shared/data.js';
 import { businessTasks } from '../../src/shared/overview-data.js';
-import { isPackingShortage, orderHasOpenIssue, deriveNotificationEvents, notificationCurrentStatus } from '../../src/shared/notification-domain.js';
+import { isPackingShortage, orderHasOpenIssue, deriveNotificationEvents, notificationCurrentStatus, PACKING_SHORTFALL_BODY_KEY } from '../../src/shared/notification-domain.js';
 import { createLocalNotifications, LOCAL_NOTIFICATIONS_KEY } from '../../src/features/notifications/local-notifications.js';
 
 const date = '2026-10-20', at = '2026-10-20T01:00:00.000Z';
@@ -79,6 +79,18 @@ test('shortage and order exception events are idempotent and notify changed or r
   const resolved = structuredClone(reported); resolved.orders[0].issueResolvedAt = at;
   assert.deepEqual(deriveNotificationEvents(reported, resolved, metadata), []);
   assert.equal(deriveNotificationEvents(resolved, reported, metadata)[0].kind, 'order_issue');
+});
+test('partial shortage notifications describe this delivery and preserve the event-time quantities',()=>{
+ const before=state({orders:[order({items:[line({qty:6})]})]}),after=structuredClone(before);after.orders[0].items[0].shortageQty=2;
+ const [event]=deriveNotificationEvents(before,after,metadata);assert.equal(event.bodyKey,PACKING_SHORTFALL_BODY_KEY);assert.deepEqual(event.bodyParams,['测试商品',2,4,'袋']);assert.equal(event.body,'测试商品：缺货 2，本次配送 4 袋');assert.doesNotMatch(event.body,/补货|补送|待到货/);
+ const changed=structuredClone(after);changed.orders[0].items[0].shortageQty=3;const [next]=deriveNotificationEvents(after,changed,metadata);assert.deepEqual(next.bodyParams,['测试商品',3,3,'袋']);assert.deepEqual(event.bodyParams,['测试商品',2,4,'袋']);assert.deepEqual(deriveNotificationEvents(changed,structuredClone(changed),metadata),[]);
+ const legacy=structuredClone(before);legacy.orders[0].items[0].packingIssue={type:'shortage',status:'open'};assert.equal(deriveNotificationEvents(before,legacy,metadata)[0].body,'测试商品：缺货待处理');
+});
+
+test('the local journal restores structured shortfall snapshots without inventing a replenishment promise',()=>{
+ const storage=memoryStorage(),model=modelFor(state({orders:[order({items:[line({qty:6})]})]}));let journal=createLocalNotifications({model,storage});
+ model.state.orders[0].items[0].shortageQty=2;model.save();const first=journal.list().items.find(item=>item.kind==='packing_shortage');assert.deepEqual(first.bodyParams,['测试商品',2,4,'袋']);
+ model.state.orders[0].items[0].shortageQty=3;model.save();journal.dispose();journal=createLocalNotifications({model,storage});const items=journal.list().items.filter(item=>item.kind==='packing_shortage');assert.equal(items.length,2);assert.deepEqual(items.find(item=>item.id===first.id).bodyParams,['测试商品',2,4,'袋']);assert.ok(items.every(item=>!/补货|补送/.test(item.body)));journal.dispose();
 });
 
 test('current notification status follows business data without changing it', () => {
