@@ -2,9 +2,9 @@ import {PDFDocument} from 'pdf-lib';
 const fixtureDoc=await PDFDocument.create();fixtureDoc.addPage();const fixturePDF=await fixtureDoc.save();
 import test from 'node:test';import assert from 'node:assert/strict';import {build} from 'esbuild';import {JSDOM} from 'jsdom';import {unzipSync} from 'fflate';
 const bundle=(await build({entryPoints:['src/features/settlement/settlement-ui.js'],bundle:true,write:false,format:'iife',globalName:'Settlement',logLevel:'silent',plugins:[{name:'pdf-probe',setup(b){b.onResolve({filter:/\/order-pdf\.js$/},()=>({path:'pdf-probe',namespace:'probe'}));b.onLoad({filter:/.*/,namespace:'probe'},()=>({contents:"export async function createOrderPDF(record){globalThis.pdfCalls.push(record);if(globalThis.failAt===globalThis.pdfCalls.length)throw Error('render failed');return new Uint8Array(globalThis.pdfFixture);}",loader:'js'}));}}]})).outputFiles[0].text;
-function setup(t,{role='admin',failAt=0,blocked=false,forbidFilePreparation=false}={}){const dom=new JSDOM('<button id="download">导出</button>',{url:'https://download.test',runScripts:'outside-only'});t.after(()=>dom.window.close());const w=dom.window;w.TextDecoder=TextDecoder;w.TextEncoder=TextEncoder;w.File=File;w.Blob=Blob;w.pdfFixture=Array.from(fixturePDF);w.pdfCalls=[];w.failAt=failAt;w.eval(bundle);const downloads=[],prints=[],failures=[],openedFiles=[],forbiddenCalls=[];let profiles=0,opened=0;
+function setup(t,{role='admin',failAt=0,blocked=false,forbidFilePreparation=false,activeIssuer={name:'授权开票方'}}={}){const dom=new JSDOM('<button id="download">导出</button>',{url:'https://download.test',runScripts:'outside-only'});t.after(()=>dom.window.close());const w=dom.window;w.TextDecoder=TextDecoder;w.TextEncoder=TextEncoder;w.File=File;w.Blob=Blob;w.pdfFixture=Array.from(fixturePDF);w.pdfCalls=[];w.failAt=failAt;w.eval(bundle);const downloads=[],prints=[],failures=[],openedFiles=[],forbiddenCalls=[];let profiles=0,opened=0;
  const forbid=kind=>(...args)=>{forbiddenCalls.push({kind,args});throw new Error('Viewing must not call '+kind);};if(forbidFilePreparation)w.fetch=forbid('fetch/upload');
- const api=w.Settlement.createSettlementUI({model:{state:{}},ui:{role},company:{name:'备用'},activeStore:()=>({id:'s1'}),...(forbidFilePreparation?{preparePDFFile:forbid('preparePDFFile')}:{}),getDocumentProfile:async()=>{profiles++;return {issuer:{name:'授权开票方'}};},openPrintWindow:()=>{opened++;if(blocked)throw Error('popup blocked');return {show:async bytes=>prints.push(bytes),fail:error=>failures.push(error.message)};},openPDFFile:file=>openedFiles.push(file),download:(...args)=>downloads.push(args),toast:()=>{}});
+ const api=w.Settlement.createSettlementUI({model:{state:{}},ui:{role},company:{name:'备用'},activeStore:()=>({id:'s1'}),...(forbidFilePreparation?{preparePDFFile:forbid('preparePDFFile')}:{}),getDocumentProfile:async()=>{profiles++;return {issuer:activeIssuer};},openPrintWindow:()=>{opened++;if(blocked)throw Error('popup blocked');return {show:async bytes=>prints.push(bytes),fail:error=>failures.push(error.message)};},openPDFFile:file=>openedFiles.push(file),download:(...args)=>downloads.push(args),toast:()=>{}});
  return {api,w,el:w.document.querySelector('button'),downloads,prints,failures,openedFiles,forbiddenCalls,opened:()=>opened,profiles:()=>profiles};}
 const entry=(kind,storeId='s1')=>({kind,label:kind==='beverages'?'饮品':'其他商品',record:{store:{id:storeId,name:'测试/门店'},order:{deliveryDate:'2026-11-03'},id:'o1',issuer:{},lines:[]}});
 test('two notes use one archive with distinct safe PDF filenames and one issuer fetch',async t=>{const h=setup(t);await h.api.exportRecords([entry('beverages'),entry('other')],h.el);assert.equal(h.downloads.length,1);assert.equal(h.downloads[0][2],'application/zip');const files=unzipSync(h.downloads[0][1]);assert.equal(Object.keys(files).length,2);assert.ok(Object.keys(files).every(name=>!name.includes('/')&&name.endsWith('.pdf')));assert.ok(Object.keys(files).some(name=>name.includes('饮品')));assert.ok(Object.keys(files).some(name=>name.includes('其他商品')));assert.equal(h.profiles(),1);assert.equal(h.w.pdfCalls[1].issuer.name,'授权开票方');assert.equal(h.el.disabled,false);});
@@ -55,6 +55,33 @@ test('saved issuer snapshots are used for viewing and printing even after the cu
  const h=setup(t),value=entry('general');value.record.order.documentIssuer={version:3,issuer:{name:'保存时发行方',registrationNumber:'T1234567890123'}};
  await h.api.exportRecord(value.record,h.el);assert.equal(h.profiles(),0);assert.equal(h.w.pdfCalls[0].issuer.name,'保存时发行方');
  await h.api.printRecords([value],h.el);assert.equal(h.profiles(),0);assert.equal(h.w.pdfCalls[1].issuer.registrationNumber,'T1234567890123');
+});
+
+test('reissuing a blank-number snapshot uses only the same company registration across preview, split download and print', async t => {
+ const activeIssuer={name:'株式会社 テスト',registrationNumber:'T0000000000001',address:'移転後',representative:'新代表'};
+ const h=setup(t,{role:'client',activeIssuer});
+ const entries=[entry('beverages'),entry('other')];
+ const snapshot={version:1,issuer:{name:'株式会社テスト',address:'旧住所',representative:'旧代表',registrationNumber:''}};
+ for(const value of entries)value.record.order.documentIssuer=structuredClone(snapshot);
+ await h.api.exportRecord(entries[0].record,h.el);
+ await h.api.exportRecords(entries,h.el);
+ await h.api.printRecords(entries,h.el);
+ assert.equal(h.profiles(),3);
+ assert.equal(h.w.pdfCalls.length,5);
+ for(const record of h.w.pdfCalls){
+   assert.deepEqual({...record.issuer},{...snapshot.issuer,registrationNumber:activeIssuer.registrationNumber});
+   assert.deepEqual(record.order.documentIssuer,snapshot);
+ }
+});
+
+test('old orders with no snapshot use the authenticated profile, while a different historical issuer cannot inherit its number', async t => {
+ const h=setup(t,{activeIssuer:{name:'新法人',registrationNumber:'T0000000000002'}});
+ const legacy=entry('general').record;
+ await h.api.exportRecord(legacy,h.el);
+ assert.equal(h.w.pdfCalls[0].issuer.registrationNumber,'T0000000000002');
+ await h.api.exportRecord({...legacy,order:{...legacy.order,documentIssuer:{issuer:{name:'旧法人'}}}},h.el);
+ assert.equal(h.w.pdfCalls[1].issuer.name,'旧法人');
+ assert.equal(h.w.pdfCalls[1].issuer.registrationNumber,undefined);
 });
 test('app-level disabled submit buttons do not suppress a new public-note save',async t=>{
  const h=formSetup(t);h.api.showDocumentNote('o1');const form=h.w.document.querySelector('form');form.querySelector('[type="submit"]').disabled=true;await h.api.handleSubmit(form);assert.equal(h.notes.length,1);assert.equal(form.dataset.documentSaving,undefined);

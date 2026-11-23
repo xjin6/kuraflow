@@ -216,6 +216,76 @@ test('an authorized synthetic seal is embedded; oversized or corrupt image respo
   await assert.rejects(createOrderPDF(record, pdfOptions), /公章文件无法读取/);
 });
 
+test('the issuer lines share a left edge and the seal is centered beside the populated lines', async () => {
+  const { getDocument, OPS, Util } = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const issuer = {
+    name: 'テスト株式会社', address: '東京都見本町二丁目', phone: '000-0000-0000',
+    representative: '担当者', registrationNumber: 'T0000000000000',
+  };
+
+  for (const details of [issuer, { ...issuer, address: '', phone: '', representative: '' }]) {
+    const bytes = await createOrderPDF(makeRecord([item()], { issuer: details }), { ...pdfOptions, sealBytes: syntheticPng });
+    const task = getDocument({ data: bytes, disableFontFace: true, useSystemFonts: true });
+    try {
+      const page = await (await task.promise).getPage(1);
+      const { items, styles } = await page.getTextContent();
+      const expected = [
+        details.name, details.address, details.phone && '電話：' + details.phone,
+        details.representative && '代表取締役：' + details.representative,
+        '登録番号：' + details.registrationNumber,
+      ].filter(Boolean);
+      const lines = expected.map(label => {
+        const line = items.find(entry => entry.str === label);
+        assert.ok(line, label);
+        return line;
+      });
+      const first = lines[0], last = lines.at(-1);
+      for (const [index, line] of lines.entries()) {
+        assert.ok(Math.abs(line.transform[4] - first.transform[4]) < 0.5, 'consistent left inset');
+        if (index > 0) {
+          const step = lines[index - 1].transform[5] - line.transform[5];
+          assert.ok(step >= line.height && step <= 2 * line.height, 'one compact row per populated field');
+        }
+      }
+
+      // Read the final image rectangle in PDF user space, including every
+      // graphics transform active at the draw-image operation.
+      const { fnArray, argsArray } = await page.getOperatorList();
+      let transform = [1, 0, 0, 1, 0, 0];
+      const stack = [], images = [];
+      for (const [index, op] of fnArray.entries()) {
+        if (op === OPS.save) stack.push(transform);
+        if (op === OPS.restore) transform = stack.pop();
+        if (op === OPS.transform) transform = Util.transform(transform, argsArray[index]);
+        if (op === OPS.paintImageXObject) images.push(transform);
+      }
+      assert.equal(images.length, 1);
+      const [width, , , height, left, bottom] = images[0];
+      assert.ok(Math.abs(width - height) < 0.5, 'the square seal keeps its aspect ratio');
+      assert.ok(lines.every(line => line.transform[4] + line.width < left), 'text clears the seal');
+      const topOfText = first.transform[5] + first.height * styles[first.fontName].ascent;
+      const bottomOfText = last.transform[5] + last.height * styles[last.fontName].descent;
+      assert.ok(Math.abs(bottom + height / 2 - (topOfText + bottomOfText) / 2) < 3,
+        'the seal is vertically centered against the visible text block');
+    } finally {
+      await task.destroy();
+    }
+  }
+});
+
+test('daily notes keep partially known freight within the totals and the final receivable unconfirmed', async () => {
+  const model = { getStore: id => ({ id, name: '納品先テスト' }), getProduct: () => ({}) };
+  const orders = [53, null].map((shipping, index) => ({
+    id: 'partial-freight-' + index, storeId: 's1', deliveryDate: '2026-11-23', stage: 'delivered',
+    shipping, shippingTax: index === 0 ? 5.3 : null, items: [item()],
+  }));
+  const group = dailyOrderSummary(model, orders, { name: '発行者テスト' });
+  const pdf = await inspectPdf(await createOrderPDF(group, pdfOptions));
+  assert.doesNotMatch(pdf.text, /登録済み運賃|（未確定分あり）/);
+  assert.match(pdf.text, /運賃（確認済み分）\n53\b/);
+  assert.match(pdf.text, /総合計\n未確定/);
+});
+
 test('explicit whole-line shortages are absent from PDF content and taxes; free-text shortages remain',async()=>{
  const record=makeRecord([item({productId:'missing',productName:'欠品除外テスト',shortageExcluded:true,price:9999}),item({productId:'deliver',productName:'配送対象テスト',packingNote:'缺货待补',price:100})]);
  assert.equal(record.lines.length,1);assert.equal(record.amount,200);assert.equal(record.tax,16);assert.equal(record.gross,216);
@@ -231,9 +301,16 @@ test('registration and explicit multiline public remarks appear without leaking 
  const blank=await inspectPdf(await createOrderPDF(makeRecord([item()]),pdfOptions));assert.doesNotMatch(blank.text,/登録番号|納品書備考/);
 });
 
-test('only the final PDF amount is rounded and a visible adjustment preserves line/tax precision',async()=>{
- const record=makeRecord([item({qty:1,price:100.5,taxRate:0})],{order:{documentRoundingPolicy:'jpy-document-half-up-v1'}});const pdf=await inspectPdf(await createOrderPDF(record,pdfOptions));
- assert.ok(pdf.runs.includes('100.5'));assert.match(pdf.text,/¥101 -/);assert.match(pdf.text,/端数調整/);assert.ok(pdf.runs.includes('0.5'));assert.equal(record.lines[0].price,100.5);assert.equal(record.lines[0].total,100.5);
+test('the customer PDF rounds only its final total without printing a separate adjustment row', async () => {
+  const record = makeRecord([item({qty:1, price:100.5, taxRate:0})], {
+    order: {documentRoundingPolicy:'jpy-document-half-up-v1'},
+  });
+  const pdf = await inspectPdf(await createOrderPDF(record, pdfOptions));
+  assert.match(pdf.text, /¥101 -/);
+  assert.deepEqual(pdf.runs.slice(pdf.runs.lastIndexOf('小計')), ['小計','100.5','消費税（0%）','0','税込合計','101']);
+  assert.doesNotMatch(pdf.text, /端数調整/);
+  assert.equal(record.lines[0].price, 100.5);
+  assert.equal(record.lines[0].total, 100.5);
 });
 
 

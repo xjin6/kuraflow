@@ -20,6 +20,8 @@ const PAGE=[841.68,595.44];
 const GRID=[50.52,402.36,457.80,558.60,601.32,657.36];
 const GRID_TOP=256.92,HEADER=14.04,BODY_BOTTOM=466.08;
 const INK=rgb(0,0,0),TITLE=rgb(.573,.804,.863),HEADER_FILL=rgb(.718,.871,.910);
+const TITLE_BAND = { left: 423.96, right: GRID[5], top: 90.12, height: 28.8 };
+const ISSUER_FONT = 9, ISSUER_LEADING = 13, SEAL_SIZE = 58;
 const sealPath=value=>typeof value==='string'&&/^\/api\/images\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(value);
 
 async function loadSeal(issuer,provided) {
@@ -45,9 +47,8 @@ export async function createOrderPDF(record,{fontBytes,serifFontBytes,sealBytes,
     fontBytes||loadFont('KuraflowDocumentSans.ttf'),serifFontBytes||loadFont('KuraflowDocumentSerif.ttf'),loadSeal(record.issuer,sealBytes),
   ]);
   const doc=await PDFDocument.create();doc.registerFontkit(fontkit);
-  const metrics=await PDFDocument.create();metrics.registerFontkit(fontkit);
-  const sans=await metrics.embedFont(new Uint8Array(sansData),{subset:false});
-  const serif=await metrics.embedFont(new Uint8Array(serifData),{subset:false});
+  const sans=fontkit.create(new Uint8Array(sansData));
+  const serif=fontkit.create(new Uint8Array(serifData));
   const textRuns=[];
   let seal;
   if(sealData) {
@@ -59,13 +60,16 @@ export async function createOrderPDF(record,{fontBytes,serifFontBytes,sealBytes,
   doc.setAuthor(clean(record.issuer.name));doc.setCreator('KuraFlow');
   doc.setSubject(`注文番号 ${clean(record.aggregation?.orderIds?.join(', ') || record.id)} / 配送日 ${clean(record.order.deliveryDate)}`);
   let page;
-  const widthOf=(value,size=9,font=serif)=>font.widthOfTextAtSize(clean(value),size);
-  function text(value,x,baseline,size=9,align='left',font=serif,bold=false) {
+  // Match the advances used when pdf-lib embeds the finished font subset.
+  function widthOf(value,size=9,font=serif) {
+    const glyphs = font.layout(clean(value)).glyphs;
+    return glyphs.reduce((width, glyph) => width + glyph.advanceWidth, 0) * size / font.unitsPerEm;
+  }
+  function text(value,x,baseline,size=9,align='left',font=serif) {
     const valueText=clean(value);if(!valueText)return;
     const start=align==='center'?x-widthOf(valueText,size,font)/2:align==='right'?x-widthOf(valueText,size,font):x;
     const options={x:start,y:PAGE[1]-baseline,size,color:INK};
     textRuns.push({page,value:valueText,kind:font===sans?'sans':'serif',options});
-    if(bold)textRuns.push({page,value:valueText,kind:font===sans?'sans':'serif',options:{...options,x:start+.18}});
   }
   function wrap(value,width,size=9,font=serif) {
     const lines=[];let current='';
@@ -95,16 +99,16 @@ export async function createOrderPDF(record,{fontBytes,serifFontBytes,sealBytes,
   if(hasShipping) {
     totals.push(['運賃',record.shipping],['運賃消費税',record.shippingTax]);
     totals.push(['総合計',known(record.gross)&&known(record.shippingTax)?roundAmount(record.gross+record.shipping+record.shippingTax):null]);
+  } else if (record.aggregation && record.shipping == null && record.knownShipping > 0) {
+    totals.push(['運賃（確認済み分）',record.knownShipping],['総合計',null]);
   }
   // Only the final receivable is rounded. Historical unit prices, line totals,
   // tax groups and any intermediate goods subtotal retain their saved precision.
   totals.at(-1)[1]=payable.payableAmount;
-  if(known(payable.roundingDelta)&&payable.roundingDelta!==0)totals.splice(totals.length-1,0,['端数調整',payable.roundingDelta]);
   const notes=[];
   if(record.unpriced)notes.push('単価未確定の明細は小計に含めていません。');
   if(record.taxUnknown)notes.push('税区分未確認のため、消費税と税込合計は未確定です。');
   if(hasInclusive&&!allInclusive)notes.push('※ 税込表示の明細は、消費税を控除して小計を計算しています。');
-  if(record.aggregation&&record.shipping===null&&record.knownShipping>0)notes.push('登録済み運賃：'+money(record.knownShipping)+'（未確定分あり）。');
   if(record.order.isDemo)notes.push('デモ注文 / 演示订单');
   if(record.order.note&&!record.order.isDemo)notes.push('備考：'+clean(record.order.note));
   // Only this explicit public field is printed. Internal packing notes and
@@ -119,12 +123,34 @@ export async function createOrderPDF(record,{fontBytes,serifFontBytes,sealBytes,
     return [...rows.slice(0,maxLines-1),rows[maxLines-1].slice(0,-1)+'…'];
   };
   const recipientRows=clipHeader(clean(record.store.name)+'御中',335,18,3,'納品先：',sans);
-  const issuerWidth=seal?126:220;
-  const companyRows=clipHeader(record.issuer.name,issuerWidth,9,1,'発行者：');
-  const addressRows=clipHeader(record.issuer.address,issuerWidth,9,2,'発行者住所：');
-  const phoneRows=clipHeader(record.issuer.phone?'電話：'+record.issuer.phone:'',issuerWidth,9,1,'発行者電話：');
-  const representativeRows=clipHeader(record.issuer.representative?'代表取締役：'+record.issuer.representative:'',220,9,2,'');
-  const registrationRows=clipHeader(record.issuer.registrationNumber?'登録番号：'+record.issuer.registrationNumber:'',220,9,1,'登録番号：');
+  const issuerLeft = TITLE_BAND.left + 6;
+  const issuerRight = TITLE_BAND.right - 4;
+  const issuerWidth = issuerRight - issuerLeft - (seal ? SEAL_SIZE + 10 : 0);
+  const issuer = record.issuer;
+  const issuerRows = [
+    ...clipHeader(issuer.name, issuerWidth, ISSUER_FONT, 2, '発行者：'),
+    ...clipHeader(issuer.address, issuerWidth, ISSUER_FONT, 2, '発行者住所：'),
+    ...clipHeader(issuer.phone && '電話：'+issuer.phone, issuerWidth, ISSUER_FONT, 1, ''),
+    ...clipHeader(issuer.representative && '代表取締役：'+issuer.representative, issuerWidth, ISSUER_FONT, 2, ''),
+    ...clipHeader(issuer.registrationNumber && '登録番号：'+issuer.registrationNumber, issuerWidth, ISSUER_FONT, 1, ''),
+  ].filter(row => row.trim());
+  // PDF text positions are baselines. Use the actual glyph outlines so the
+  // title and seal align visually even as optional fields wrap or disappear.
+  const titleBounds = sans.layout('納品書').bbox;
+  const titleSize = 13.12;
+  const titleBaseline = TITLE_BAND.top + TITLE_BAND.height/2
+    + (titleBounds.maxY + titleBounds.minY) * titleSize / (2*sans.unitsPerEm);
+  const issuerInk = issuerRows.map((row, index) => {
+    const bounds = serif.layout(row).bbox;
+    const offset = index * ISSUER_LEADING;
+    return {top:offset - bounds.maxY*ISSUER_FONT/serif.unitsPerEm, bottom:offset - bounds.minY*ISSUER_FONT/serif.unitsPerEm};
+  });
+  const textTop = issuerInk.length ? Math.min(...issuerInk.map(row=>row.top)) : 0;
+  const textBottom = issuerInk.length ? Math.max(...issuerInk.map(row=>row.bottom)) : 0;
+  const sealSize = seal?.scaleToFit(SEAL_SIZE, SEAL_SIZE);
+  const blockTop = TITLE_BAND.top + TITLE_BAND.height + 7;
+  const blockCenter = blockTop + Math.max(textBottom-textTop, sealSize?.height || 0)/2;
+  const firstBaseline = blockCenter - (textTop+textBottom)/2;
   const noteLines=[...notes,...headerExtras].flatMap(note=>String(note).split('\n').flatMap(line=>wrap(line,GRID[5]-GRID[0],8)));
   const nameFor=line=>{
     const name=clean(line.name),spec=clean(line.spec);
@@ -151,18 +177,14 @@ export async function createOrderPDF(record,{fontBytes,serifFontBytes,sealBytes,
   const grandTotal=payable.payableAmount;
   function header() {
     page=doc.addPage(PAGE);
-    text('発行日：'+clean(issuedDate).replaceAll('-','/'),540.84,76.86,13.12,'center');
+    text('発行日：'+clean(issuedDate).replaceAll('-','/'),TITLE_BAND.right,76.86,13.12,'right');
     if(record.aggregation?.kind==='store-day')text('納品日：'+clean(record.aggregation.day).replaceAll('-','/')+' / '+record.aggregation.count+'件合算',217.44,76.86,10,'center');
     else if(documentLabel)text('区分：'+documentLabel,217.44,76.86,10,'center');
     recipientRows.forEach((row,i)=>text(row,217.44,102.5+i*21,18,'center',sans));
-    rectangle(423.96,90.12,233.76,28.8,TITLE);rule(423.36,118.56,657.72,118.56,.72);
-    text('納品書',540.72,116.32,13.12,'center',sans,true);
-    companyRows.forEach(row=>text(row,540.6,132,9,'center'));
-    addressRows.forEach((row,i)=>text(row,540.6,147.3+i*11.3,9,'center'));
-    phoneRows.forEach(row=>text(row,540.6,147.3+addressRows.length*11.3,9,'center'));
-    representativeRows.forEach((row,i)=>text(row,540.6,193.22+i*11.3,9,'center'));
-    registrationRows.forEach(row=>text(row,540.6,220,9,'center'));
-    if(seal)page.drawImage(seal,{x:604.7,y:PAGE[1]-166.5,width:52,height:47.2});
+    rectangle(TITLE_BAND.left,TITLE_BAND.top,TITLE_BAND.right-TITLE_BAND.left,TITLE_BAND.height,TITLE);
+    text('納品書',(TITLE_BAND.left+TITLE_BAND.right)/2,titleBaseline,titleSize,'center',sans);
+    issuerRows.forEach((row,i)=>text(row,issuerLeft,firstBaseline+i*ISSUER_LEADING,ISSUER_FONT));
+    if(seal)page.drawImage(seal,{...sealSize,x:issuerRight-sealSize.width,y:PAGE[1]-blockCenter-sealSize.height/2});
     text(record.order.stage==='delivered'?'下記の通り納品いたしました。':'下記の通り納品予定です。',237.6,182.81,9,'center');
     text('金額（税込）',102,229.12,18);
     text(money(grandTotal),323.84,229.12,18,'center');rule(50.16,245.64,402.72,245.64,.72);
@@ -180,10 +202,10 @@ export async function createOrderPDF(record,{fontBytes,serifFontBytes,sealBytes,
     while(top<BODY_BOTTOM-.01){const rowHeight=Math.min(BODY_BOTTOM-top,index===3?12.6:14.04);drawRow({cells:[],height:rowHeight},top);top+=rowHeight;index++;}
     GRID.forEach(x=>rule(x,GRID_TOP,x,BODY_BOTTOM));
     if(sheet===sheets.length-1) {
-      for(const [totalIndex,[label,value]] of totals.entries()) {
+      for(const [label,value] of totals) {
         if(top+HEADER>PAGE[1]-34){page=doc.addPage(PAGE);top=80;text(clean(record.store.name)+'御中',GRID[0],45,12,'left',sans);text('納品書 / 集計',GRID[5],45,12,'right',sans);rule(GRID[0],top,GRID[5],top);}
-        text(label,(totalIndex===0?GRID[3]:GRID[4])-2,top+10.84,9,'right');text(number(value,true),(GRID[4]+GRID[5])/2,top+10.84,9,'center');
-        if(totalIndex===0)[GRID[3],(GRID[3]+GRID[4])/2].forEach(x=>rule(x,top,x,top+HEADER));
+        text(label,GRID[4]-4,top+10.84,9,'right');
+        text(number(value,true),GRID[5]-4,top+10.84,9,'right');
         rule(GRID[0],top+HEADER,GRID[5],top+HEADER);
         [GRID[0],GRID[4],GRID[5]].forEach(x=>rule(x,top,x,top+HEADER));top+=HEADER;
       }

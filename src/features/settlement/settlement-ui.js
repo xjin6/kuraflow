@@ -3,6 +3,7 @@ import {openPDFPrintWindow} from '../../ui/pdf-print.js';
 import {t, tx, ta, setI18nText} from "../../i18n/index.js";
 import { orderMonth, orderSettlement, settlementOrders, settlementSummary, monthlySettlement, documentPayable, roundAmount } from '../../shared/settlement-data.js';
 import {documentRecords,documentTemplate,orderDocumentTemplate} from '../../shared/document-templates.js';
+import {issuerForReissue} from '../../shared/document-issuer.js';
 
 export function createSettlementUI(ctx) {
   const { model, ui, escape:esc, money, button, icon, modal, activeStore, storeAvatar, company } = ctx;
@@ -63,18 +64,24 @@ export function createSettlementUI(ctx) {
     return exportRecords(documentRecords(record,orderDocumentTemplate(record.order)),el,{open:true});
   }
   const pdfFilename=(record,label='')=>`${record.store.name}_${record.order.deliveryDate}_納品書_${record.aggregation?.kind==='store-day'?'日合并_':''}${record.id}${label?'_'+label:''}.pdf`;
+  async function recordsForPDF(records) {
+    const needsProfile = records.some(record => !record.order.documentIssuer?.issuer?.registrationNumber?.trim());
+    const profile = needsProfile && ctx.getDocumentProfile ? (await ctx.getDocumentProfile()).issuer : null;
+    return records.map(record => ({
+      ...record,
+      issuer: issuerForReissue(record.order.documentIssuer?.issuer, profile || {...issuer(), ...record.issuer}),
+    }));
+  }
   async function exportRecord(record,el,filename='',{open=true}={}) {
     if(record.issuerConflict)throw new Error('发行资料不同，请逐笔查看纳品书。');
     if(record.roundingPolicyConflict)throw new Error('原单取整规则不同，请逐笔查看纳品书。');
     if(ui.role==='client'&&record.store.id!==activeStore().id)throw new Error('无法查看该订单。');
-    record={...record,issuer:{...issuer(),...record.issuer}};
     const original=el.innerHTML;
     el.disabled=true; setI18nText(el, () => t("生成中…"), "textContent");
     try {
       const {createOrderPDF}=await import('./order-pdf.js');
-      if(record.order.documentIssuer?.issuer)record.issuer=record.order.documentIssuer.issuer;
-      else if(ctx.getDocumentProfile)record.issuer=(await ctx.getDocumentProfile()).issuer;
-      const bytes=await createOrderPDF(record);
+      const [resolved] = await recordsForPDF([record]);
+      const bytes=await createOrderPDF(resolved);
       const file=pdfFile(filename||pdfFilename(record),bytes);
       if(open){await (ctx.openPDFFile||openPDFFile)(file);return;}
       if(delivery.present([file]))return;
@@ -91,12 +98,12 @@ export function createSettlementUI(ctx) {
     const original=el.innerHTML;el.disabled=true;setI18nText(el,()=>t('生成中…'),'textContent');
     try {
       const {createOrderPDF}=await import('./order-pdf.js');
-      const profile=ctx.getDocumentProfile&&entries.some(({record})=>!record.order.documentIssuer?.issuer)?(await ctx.getDocumentProfile()).issuer:null,files=Object.create(null);
+      const records = await recordsForPDF(entries.map(entry => entry.record));
+      const files=Object.create(null);
       // Build both documents before starting a single download. Mobile browsers
       // may block a second automatic download; partial generation downloads none.
-      for(const {record,label} of entries){
-        const value={...record,issuer:record.order.documentIssuer?.issuer||profile||{...issuer(),...record.issuer}};
-        files[safePDFFilename(pdfFilename(value,t(label)))]=await createOrderPDF(value);
+      for(const [index, record] of records.entries()){
+        files[safePDFFilename(pdfFilename(record,t(entries[index].label)))]=await createOrderPDF(record);
       }
       const record=entries[0].record,filename=`${record.store.name}_${record.order.deliveryDate}_${record.id}_纳品书.zip`.replace(/[\\/:*?"<>|]/g,'_');
       const pdfs=Object.entries(files).map(([name,bytes])=>pdfFile(name,bytes));
@@ -122,8 +129,9 @@ export function createSettlementUI(ctx) {
     el.disabled=true;setI18nText(el,()=>t('生成中…'),'textContent');
     try{
       const {createOrderPDF}=await import('./order-pdf.js');
-      const profile=ctx.getDocumentProfile&&entries.some(({record})=>!record.order.documentIssuer?.issuer)?(await ctx.getDocumentProfile()).issuer:null,pdfs=[];
-      for(const {record} of entries)pdfs.push(await createOrderPDF({...record,issuer:record.order.documentIssuer?.issuer||profile||{...issuer(),...record.issuer}}));
+      const records = await recordsForPDF(entries.map(entry => entry.record));
+      const pdfs=[];
+      for(const record of records)pdfs.push(await createOrderPDF(record));
       await job.show(pdfs);
     }catch(error){job.fail(error);if(error.name!=='AbortError')throw error;}
     finally{if(el.isConnected){el.disabled=false;el.innerHTML=original;}}
