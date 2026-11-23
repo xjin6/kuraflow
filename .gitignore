@@ -31,11 +31,20 @@ __pycache__/
 *.db-wal
 *.db-shm
 
+# Approved design archive and source; unpacked copies and generated previews stay local
+/design/*
+!/design/kuraflow-components/
+/design/kuraflow-components/*
+!/design/kuraflow-components/kuraflow-components.zip
+!/design/kuraflow-components/prepare.py
+!/design/kuraflow-components/source/
+/design/kuraflow-components/source/*
+!/design/kuraflow-components/source/brand-master.py
+
 # Temporary work, backups, historical design drafts and preview exports
 /tmp/
 /temp/
 /output/
-/design/
 /preview-*.jpg
 /preview-*.jpeg
 /preview-*.png

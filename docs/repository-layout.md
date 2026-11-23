@@ -21,9 +21,28 @@
 | `scripts/legacy/` | 旧 Safari／Dashboard 发布及手动检查脚本，只在明确需要时运行；其中 `qa/` 为历史浏览器检查 |
 | `public/` | 对外字体、品牌、图片与 vendor 资源；根 favicon 和 Flow 图标源文件在 `public/icons/` |
 | `docs/` | 产品和维护文档 |
-| `design/` | 已确认的设计素材，保持现有素材包约定 |
+| `design/` | 已确认的素材包及源脚本纳入 Git；解压副本、生成目录和临时预览忽略 |
 | `private-preview/` | 私有本地数据、预览、资料与历史临时产物，Git 忽略 |
 | `private-deploy/` | 私有发布工具、备份与可恢复的历史发布快照，Git 忽略 |
+
+## 设计素材
+
+`design/kuraflow-components/` 随仓库保存三份正式文件：
+
+- `kuraflow-components.zip`：完整定稿素材包，包含四组品牌部件、三色明暗版本、预览、配色清单和生成源。
+- `prepare.py`：校验压缩包，或显式解压到新目录／空目录；默认不展开素材。
+- `source/brand-master.py`：独立矢量生成源，生成结果不覆盖定稿包。
+
+校验和解压只需要 Python 3 标准库。从项目根目录运行，解压时指定新的空目录：
+
+```sh
+python3 design/kuraflow-components/prepare.py verify
+python3 design/kuraflow-components/prepare.py extract --output /tmp/kuraflow-brand-review
+```
+
+包内的历史端口说明以 `AGENTS.md` 的当前映射为准：平台端紫色、管理端蓝色、门店端橙色；定稿字形和色值保持不变。
+
+`.gitignore` 仅放行上述三份正式文件。解压副本、`source/generated-master/`、临时预览、依赖和构建产物继续忽略。`private-preview/` 与 `private-deploy/` 也继续忽略，其中的真实资料、凭据和备份应单独私有保存，不能当作可随意清理的临时产物。
 
 ## 启动与构建
 
