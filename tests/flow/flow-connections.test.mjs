@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,rm,readFile,stat,readdir,writeFile,mkdir} from 'node:fs/promises';
+import {mkdtemp,rm,readFile,readdir,writeFile,mkdir} from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import {createHash} from 'node:crypto';
 import {createFlowConnections} from '../../scripts/flow/flow-connections.mjs';
+import {assertPrivatePathPermissions} from '../helpers/private-path-permissions.mjs';
 
 const owner={role:'admin',accountRole:'owner',tenantId:'tenant-a',userId:'owner-a'};
 const other={...owner,tenantId:'tenant-b',userId:'owner-b'};
@@ -77,8 +78,8 @@ test('device auth follows GitHub flow, respects interval, keeps credentials priv
   assert.equal(status.connection,'direct');assert.equal(status.connected,true);assert.equal(status.client,h.instances[0].client);assert.equal(status.runtime,undefined);
   const {client,...publicStatus}=status;assert.doesNotMatch(JSON.stringify(publicStatus),/gho_|fake-flow|unexpectedToken/);
   const saved=JSON.parse(await readFile(h.configPath(owner),'utf8'));assert.equal(saved.githubToken,token);
-  assert.equal((await stat(h.configPath(owner))).mode&0o777,0o600);
-  assert.equal((await stat(path.dirname(h.configPath(owner)))).mode&0o777,0o700);
+  await assertPrivatePathPermissions(t,h.configPath(owner),0o600);
+  await assertPrivatePathPermissions(t,path.dirname(h.configPath(owner)),0o700);
   assert.equal((await readdir(path.dirname(h.configPath(owner)))).filter(name=>name.endsWith('.tmp')).length,0);
   assert.equal((await h.manager.selected(other)).connection,'direct');
   await h.manager.save(other,{provider:'copilot',connection:'direct'});assert.equal((await h.manager.selected(other)).connected,false);
@@ -172,7 +173,7 @@ test('pasted GitHub token is verified before saving and returns only identity an
   assert.deepEqual(h.instances[0].statusOptions,[{refresh:true}]);
   assert.equal(h.instances[0].configuration.gitHubToken,token);assert.equal(h.instances[0].configuration.useLoggedInUser,false);
   assert.equal((await h.manager.selected(owner)).connection,'direct');
-  assert.equal((await stat(h.configPath(owner))).mode&0o777,0o600);
+  await assertPrivatePathPermissions(t,h.configPath(owner),0o600);
 });
 
 test('invalid pasted token and missing Copilot entitlement retain the working connection byte-for-byte',async t=>{

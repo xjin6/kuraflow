@@ -322,3 +322,18 @@ test('historical PDF re-export retains its exact final amount without opting int
 test('mixed historical and new rounding policies cannot be rendered as one PDF',async()=>{
  const record=makeRecord([item()]);record.roundingPolicyConflict=true;await assert.rejects(createOrderPDF(record,pdfOptions),/原单取整规则不同/);
 });
+
+test('new decimal-policy PDFs fix midpoint receivables while historical v1 PDFs keep their saved calculation policy',async()=>{
+ for(const [policy,amount,payable]of [['jpy-document-half-up-v2','265.28','287'],['jpy-document-half-up-v1','265.27','286']]){
+  const record=makeRecord([item({unit:'KG',qty:2.5,price:106.11,taxBasis:'exclusive',taxRate:.08})],{order:{documentRoundingPolicy:policy}});
+  const pdf=await inspectPdf(await createOrderPDF(record,pdfOptions));
+  assert.deepEqual(pdf.runs.slice(pdf.runs.lastIndexOf('小計')),['小計',amount,'消費税（8%）','21.22','税込合計',payable]);assert.match(pdf.text,new RegExp('¥'+payable+' -'));
+ }
+});
+
+test('recipient snapshots keep the original shop on reissued PDFs after directory changes',async()=>{
+ const order={documentRecipient:{version:1,store:{name:'OLD SHOP',address:'Old address',contact:'Original person',phone:'000-0000'}}};
+ const before=makeRecord([item()],{order,store:{name:'OLD SHOP',address:'Old address'}}),after=makeRecord([item()],{order,store:{name:'NEW SHOP',address:'New address'}});
+ for(const record of [before,after]){const pdf=await inspectPdf(await createOrderPDF(record,pdfOptions));assert.match(pdf.text,/OLD SHOP/);assert.doesNotMatch(pdf.text,/NEW SHOP/);assert.equal(record.store.address,'Old address');}
+ const conflicting={...after,recipientConflict:true};await assert.rejects(createOrderPDF(conflicting,pdfOptions),/收货方资料不同/);
+});

@@ -41,6 +41,14 @@ test('individual PDF sharing sends exactly the selected file',async t=>{
  await h.api.handleAction('file-delivery-share-one',h.w.document.querySelector('[data-action="file-delivery-share-one"][data-file-index="1"]'));assert.equal(h.calls[0].files.length,1);assert.strictEqual(h.calls[0].files[0],other);
 });
 
+test('same-name split PDFs remain identifiable by their group and share only the selected complete file',async t=>{
+ const h=await fixture(t),first=pdfFile('合成门店_2026-11-23.pdf',h.bytes),second=pdfFile('合成门店_2026-11-23.pdf',h.bytes);
+ h.api.present([first,second],new File(['zip'],'合成门店_2026-11-23.zip',{type:'application/zip'}),['饮品','其他商品']);
+ const labels=[...h.w.document.querySelectorAll('.file-delivery-row strong')].map(node=>node.textContent);assert.deepEqual(labels,['饮品','其他商品']);
+ await h.api.handleAction('file-delivery-share-one',h.w.document.querySelector('[data-action="file-delivery-share-one"][data-file-index="1"]'));
+ assert.deepEqual(Object.keys(h.calls[0]),['files']);assert.equal(h.calls[0].files.length,1);assert.strictEqual(h.calls[0].files[0],second);assert.equal(h.calls[0].files[0].name,'合成门店_2026-11-23.pdf');assert.deepEqual(new Uint8Array(await h.calls[0].files[0].arrayBuffer()),h.bytes);
+});
+
 
 test('direct PDF opening hands a complete named File to the in-app viewer without native PDF navigation or auto-share',async t=>{
  const h=await fixture(t);let navigated=false;

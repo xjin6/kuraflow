@@ -1,4 +1,5 @@
 import {todayInTokyo} from '../../shared/business-date.js';
+import {decimalProduct,decimalSum} from '../../shared/decimal-money.js';
 import {isImageFile,IMAGE_ACCEPT,fileBytes} from '../../ui/image-file.js';
 import {t,tx,ta,mp,translatedError} from '../../i18n/index.js';
 import {dispatchCatalogue,dispatchRowsToOrder,dispatchTargetCandidates,dispatchExcludedSources} from '../../shared/dispatch-order.js';
@@ -37,6 +38,7 @@ export function createDispatchUI(ctx) {
     return `<option value="${esc(s.id)}" data-search-text="${esc(searchText)}" ${draft.storeId===s.id?'selected':''}>${esc(s.name)}</option>`;
   }).join('');
   const inputSignature=()=>JSON.stringify([draft.text,draft.attachments.map(a=>a.id)]);
+  const rowAmount=(price,qty)=>{if(price==null||!Number.isFinite(Number(price))||!Number.isFinite(Number(qty))||Number(qty)<=0)return null;try{return decimalProduct([price,qty]);}catch{return null;}};
   function targets(){
     const local=dispatchTargetCandidates(model.getStores(),[{text:draft.text,source:t('订货文字')}]);
     if(draft.targets&&draft.targetInput===inputSignature()){
@@ -91,7 +93,7 @@ export function createDispatchUI(ctx) {
       const product=products.find(p=>p.id===row.productId),quote=product?.units.find(q=>q.unit===row.unit),price=rowPrice(row,quote),qty=Number(row.qty);
       const line={productId:row.productId,productName:row.overrideName??product?.name??row.source??'—',category:product?.category,unit:row.unit,price:qty>0?price:null,qty:qty>0?qty:0,taxBasis:quote?.taxBasis,taxRate:quote?.taxRate};
       const key=JSON.stringify([line.productId,line.unit,line.price,line.taxBasis,line.taxRate]);
-      if(groups.has(key))groups.get(key).qty=Math.round((groups.get(key).qty+line.qty)*1000)/1000;else groups.set(key,line);
+      if(groups.has(key))groups.get(key).qty=decimalSum([groups.get(key).qty,line.qty],3);else groups.set(key,line);
     }
     return orderSettlement(model,{storeId:draft.storeId,items:[...groups.values()],documentRoundingPolicy:CURRENT_DOCUMENT_ROUNDING_POLICY});
   }
@@ -102,13 +104,13 @@ export function createDispatchUI(ctx) {
   function updateQuantity(el){
     const row=draft.rows[Number(el.dataset.index)],quote=catalogue().find(p=>p.id===row.productId)?.units.find(q=>q.unit===row.unit),amount=el.closest('.dispatch-line')?.querySelector('.dispatch-amount strong');
     const reviewed=el.closest('.dispatch-line')?.querySelector('[data-dispatch-field="reviewed"]');if(reviewed)reviewed.checked=Boolean(row.reviewed);
-    const price=rowPrice(row,quote);if(amount)amount.textContent=price!=null&&Number(row.qty)>0?money(Math.round(price*Number(row.qty)*100)/100):'—';
+    const price=rowPrice(row,quote),lineTotal=rowAmount(price,row.qty);if(amount)amount.textContent=lineTotal===null?'—':money(lineTotal);
     const reset=el.closest('.dispatch-line')?.querySelector('[data-action="dispatch-reset-price"]');if(reset)reset.hidden=!hasDispatchPrice(row);
     const total=document.querySelector('.dispatch-review-total');if(total)total.innerHTML=totalHTML();
   }
   function rowHTML(row,index) {
     const products=catalogue(),product=products.find(p=>p.id===row.productId),quote=product?.units.find(q=>q.unit===row.unit);
-    const price=rowPrice(row,quote),amount=price!=null&&Number(row.qty)>0?Math.round(price*Number(row.qty)*100)/100:null;
+    const price=rowPrice(row,quote),amount=rowAmount(price,row.qty);
     return `<article class="dispatch-line" data-dispatch-row="${index}"><div class="dispatch-source"><span>${esc(row.source||t('手动补充'))}</span><button type="button" class="text-button" data-action="dispatch-remove-row" data-index="${index}" ${ta('aria-label','移出第 {0} 行',[index+1])}>${tx('移出本单')}</button></div>
     <div class="dispatch-product"><label><span>${tx('目录商品 / 规格')}</span><select class="input" data-dispatch-field="productId" data-index="${index}" ${ta('aria-label','第 {0} 行商品',[index+1])}><option value="">${tx('选择商品')}</option>${products.map(p=>`<option value="${esc(p.id)}" ${p.id===row.productId?'selected':''}>${esc(p.name)}${p.spec?' · '+esc(p.spec):''}</option>`).join('')}</select></label><label><span>${tx('本次品名')}</span><input class="input" maxlength="120" data-dispatch-field="overrideName" data-index="${index}" value="${esc(row.overrideName??product?.name??'')}" ${!product?'disabled':''} ${ta('aria-label','第 {0} 行本次品名',[index+1])}></label></div>
     <label class="dispatch-unit"><span>${tx('单位')}</span><select class="input" data-dispatch-field="unit" data-index="${index}" ${ta('aria-label','第 {0} 行单位',[index+1])}><option value="">—</option>${(product?.units||[]).map(q=>`<option value="${esc(q.unit)}" ${q.unit===row.unit?'selected':''}>${tx(q.unit)}</option>`).join('')}</select></label>
@@ -212,7 +214,7 @@ export function createDispatchUI(ctx) {
   }
   function confirmPreview() {
     const values=valid(),products=catalogue();
-    const rows=Object.entries(values.cart).map(([id,qty])=>{const p=products.find(p=>p.id===id),q=values.expectedQuotes[id];return {name:values.nameOverrides[id]??p.name,unit:q.unit,qty,price:values.priceOverrides[id]??q.price,total:Math.round(qty*(values.priceOverrides[id]??q.price)*100)/100};});
+    const rows=Object.entries(values.cart).map(([id,qty])=>{const p=products.find(p=>p.id===id),q=values.expectedQuotes[id];return {name:values.nameOverrides[id]??p.name,unit:q.unit,qty,price:values.priceOverrides[id]??q.price,total:decimalProduct([qty,values.priceOverrides[id]??q.price])};});
     draft.confirmBody={storeId:draft.storeId,deliveryDate:draft.deliveryDate,documentTemplate:draft.documentTemplate,entryMode:draft.entryMode,text:draft.text,attachments:draft.attachments,rows:structuredClone(draft.rows),excludedRows:dispatchExcludedSources(draft.excludedRows.map(row=>({...row,qty:Number(row.qty)||null}))),note:draft.note,documentNote:draft.documentNote,expectedQuotes:values.expectedQuotes};
     draft.requestId ||= crypto.randomUUID();draft.confirmBody.requestId=draft.requestId;persist();
     modal(tx('确认货单'),`<div class="dispatch-confirm"><strong>${esc(model.getStore(draft.storeId)?.name)}</strong><p>${tx('配送日期 {0}',[esc(draft.deliveryDate)])}</p><p>${tx('纳品书模板')}：${tx(DOCUMENT_TEMPLATES.find(template=>template.id===draft.documentTemplate).label)} · ${templateNote()}</p>${rows.map(r=>`<div><span>${esc(r.name)}<small>${r.qty} ${tx(r.unit)} × ${money(r.price)}</small></span><strong>${money(r.total)}</strong></div>`).join('')}${taxSummary(previewSettlement())}${draft.documentNote?`<p><b>${tx('单据备注（客户可见）')}</b><br>${esc(draft.documentNote).replaceAll('\n','<br>')}</p>`:''}${draft.excludedRows.length?`<p>${tx('未纳入本单：{0} 行',[draft.excludedRows.length])}</p>`:''}<p>${tx(draft.entryMode==='ready'?'将保存为待配送订单，并按当前库存规则扣减数量。':'将保存为待配货订单，并按当前库存规则扣减数量。')}</p></div>`,button(tx('返回核对'),'close','secondary')+button(tx('确认保存并导出'),'dispatch-confirm','primary'));
@@ -222,6 +224,7 @@ export function createDispatchUI(ctx) {
     const recovering=Boolean(draft.uncertain);busy='保存货单…';error='';el.disabled=true;draft.uncertain=true;persist();closeOverlay();refresh();
     try{if(recovering){try{await model.refresh?.();}catch{}recoverReceipt();}if(!draft.saved)draft.saved=await model.confirmDispatchOrder(draft.confirmBody);draft.uncertain=false;persist();}
     catch(err){
+      if(err.code==='CLIENT_UPDATE_REQUIRED'){draft.uncertain=true;persist();err.message=t('页面已更新，请刷新后继续；提交结果不明时，请先核对最近订单。');throw err;}
       try{await model.refresh?.();const saved=model.state.orders.find(o=>o.entryRequestId==='dispatch:'+draft.requestId&&o.createdBy===principal?.userId);if(saved){draft.saved=saved;draft.uncertain=false;persist();}}catch{}
       if(!draft.saved){if(err.status&&err.status<500){draft.requestId=null;draft.confirmBody=null;draft.catalogue=null;draft.uncertain=false;}else draft.uncertain=true;persist();throw err;}
     }
@@ -238,8 +241,8 @@ export function createDispatchUI(ctx) {
       if(saved?.id!==change.orderId||orderDocumentTemplate(saved)!==change.template||Number(saved.editVersion||0)<change.expectedEditVersion)throw new Error('服务器响应未完整接收，请重试。');
       draft.saved=saved;draft.documentTemplate=orderDocumentTemplate(saved);draft.templateChange=null;persist();
     }catch(failure){
-      if(failure.status&&failure.status<500){draft.templateChange=null;persist();}
-      error=translatedError(failure.message);
+      if(failure.status&&failure.status<500&&failure.code!=='CLIENT_UPDATE_REQUIRED'){draft.templateChange=null;persist();}
+      error=failure.code==='CLIENT_UPDATE_REQUIRED'?t('页面已更新，请刷新后继续；提交结果不明时，请先核对最近订单。'):translatedError(failure.message);
     }finally{busy='';refresh();}
   }
   async function exportSaved(el,kind='',print=false) {

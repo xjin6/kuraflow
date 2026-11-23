@@ -5,6 +5,12 @@ import {tokyoDate} from '../../shared/settlement-data.js';
 export function createTasksUI(ctx) {
   const {model,ui,escape:esc,icon,button,render,modal,closeOverlay=()=>{},toast=()=>{}}=ctx;
   const drafts=new Map(),saving=new Set(),collapsed=new Set();let drag=null,sorting=false;
+  const currentForm=form=>form.isConnected&&document.getElementById(form.id)===form;
+  const fieldStates=new WeakMap();
+  function lockFields(form,locked){
+    if(locked){const fields=[...form.querySelectorAll('input,textarea,select')].map(input=>[input,input.disabled]);fieldStates.set(form,fields);for(const [input]of fields)input.disabled=true;}
+    else{for(const [input,disabled]of fieldStates.get(form)||[])input.disabled=disabled;fieldStates.delete(form);}
+  }
   document.addEventListener('error',event=>{if(event.target.matches?.('.task-author-avatar img'))event.target.remove();},true);
   ui.taskFilters||={manual:'all'};ui.taskView||='dates';
   const filter=()=>['all','overdue','completed'].includes(ui.taskFilters.manual)?ui.taskFilters.manual:'all';
@@ -43,7 +49,7 @@ export function createTasksUI(ctx) {
   function refreshTasks(){const previous=document.querySelector('.task-page');if(previous)previous.outerHTML=page();}
   function openForm(id=''){
     const task=id?model.state.manualTasks.find(t=>t.id===id&&!t.deletedAt):null;if(id&&!task)throw new Error('待办不存在。');
-    const draft=drafts.get(id)||{title:task?.title||'',note:task?.note||'',dueDate:id?(task.dueDate||''):tokyoDate(),version:task?.version||0};drafts.set(id,draft);
+    const draft={...(drafts.get(id)||{title:task?.title||'',note:task?.note||'',dueDate:id?(task.dueDate||''):tokyoDate(),version:task?.version||0})};drafts.set(id,draft);
     modal((id ? tx("编辑待办") : tx("新增待办")),`<div class="manual-task-fields"><div class="field"><label for="manual-task-title">${tx("待办事项")}</label><input class="input" id="manual-task-title" name="title" value="${esc(draft.title)}" maxlength="120" required autocomplete="off"></div><div class="field"><label for="manual-task-due">${tx("截止日期")}</label><input class="input" type="date" id="manual-task-due" name="dueDate" value="${esc(draft.dueDate)}" required min="1000-01-01" max="9999-12-31"></div><div class="field"><label for="manual-task-note">${tx("备注")} <span class="manual-task-optional">${tx("选填")}</span></label><textarea class="input" id="manual-task-note" name="note" rows="3" maxlength="500">${esc(draft.note)}</textarea></div><div id="manual-task-error" class="inline-editor-feedback" role="alert"></div>${(id ? button(tx("读取最新资料"),'business-task-refresh-edit','ghost',`type="button" data-id="${esc(id)}" hidden`) : '')}</div>`,button(tx("取消"),'close','secondary','type="button"')+`<button class="btn btn-primary" type="submit">${(id ? tx("保存修改") : tx("添加待办"))}</button>`,'manual-task-form');
     const form=document.getElementById('manual-task-form');form.dataset.taskId=id;form.dataset.version=draft.version;form.closest('.modal')?.classList.add('manual-task-modal');form.querySelector('#manual-task-title').focus({preventScroll:true});
   }
@@ -52,17 +58,18 @@ export function createTasksUI(ctx) {
     if(form.id==='task-delete-form'){
       if(ui.role!=='admin')throw new Error('仅管理员可删除待办。');
       const submit=form.querySelector('[type=submit]');if(saving.has(form))return true;saving.add(form);submit.disabled=true;
-      try{await model.purgeManualTask(form.dataset.taskId,Number(form.dataset.version));drafts.delete(form.dataset.taskId);closeOverlay();refreshTasks();toast('待办已彻底删除。');}
+      const submittedDraft=drafts.get(form.dataset.taskId);
+      try{await model.purgeManualTask(form.dataset.taskId,Number(form.dataset.version));if(drafts.get(form.dataset.taskId)===submittedDraft)drafts.delete(form.dataset.taskId);if(currentForm(form))closeOverlay();refreshTasks();toast('待办已彻底删除。');}
       catch(error){setI18nText(form.querySelector('[role=alert]'), () => (translatedError(error.message) || t("删除失败，请重试。")), "textContent");}
       finally{saving.delete(form);submit.disabled=false;}return true;
     }
     if(form.id!=='manual-task-form')return false;if(ui.role!=='admin')throw new Error('仅管理员可编辑待办。');
     const id=form.dataset.taskId||'',value={title:form.elements.title.value.trim(),note:form.elements.note.value.trim(),dueDate:form.elements.dueDate.value};
     const error=form.querySelector('#manual-task-error');if(!value.title||!validDay(value.dueDate)){setI18nText(error, () => (!value.title ? t("请输入待办事项。") : t("请选择有效的截止日期。")), "textContent");return true;}
-    if(saving.has(form))return true;saving.add(form);const submit=form.querySelector('[type=submit]');submit.disabled=true;
-    try{if(id)await model.updateManualTask(id,value,Number(form.dataset.version));else await model.addManualTask(value);drafts.delete(id);if(!id){ui.taskFilters.manual='all';collapsed.delete(value.dueDate);saveURL();}closeOverlay();refreshTasks();toast(id?'待办已更新。':'待办已添加。');}
+    if(saving.has(form))return true;saving.add(form);const submit=form.querySelector('[type=submit]'),submittedDraft=drafts.get(id);submit.disabled=true;lockFields(form,true);
+    try{if(id)await model.updateManualTask(id,value,Number(form.dataset.version));else await model.addManualTask(value);if(drafts.get(id)===submittedDraft)drafts.delete(id);if(currentForm(form)){if(!id){ui.taskFilters.manual='all';collapsed.delete(value.dueDate);saveURL();}closeOverlay();}refreshTasks();toast(id?'待办已更新。':'待办已添加。');}
     catch(failure){setI18nText(error, () => (translatedError(failure.message) || t("保存失败，请重试。")), "textContent");if(id&&failure.status===409)form.querySelector('[data-action="business-task-refresh-edit"]').hidden=false;}
-    finally{saving.delete(form);submit.disabled=false;}return true;
+    finally{saving.delete(form);lockFields(form,false);submit.disabled=false;}return true;
   }
   async function persistOrder(list,version,focusId){
     const ids=[...list.querySelectorAll('[data-manual-id]')].map(row=>row.dataset.manualId);sorting=true;

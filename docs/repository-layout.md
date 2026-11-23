@@ -1,6 +1,6 @@
 # 仓库结构
 
-根目录保留 `index.html`、`package.json`、锁文件、`wrangler.jsonc`、`README.md`、`AGENTS.md` 和忽略规则。业务源码、样式、测试和工具按职责归档。
+根目录保留 `index.html`、`package.json`、锁文件、`wrangler.jsonc`、`eslint.config.js`、`README.md`、`AGENTS.md` 和忽略规则。业务源码、样式、测试和工具按职责归档。
 
 | 目录 | 用途 |
 | --- | --- |
@@ -13,11 +13,13 @@
 | `tests/frontend/` | 前端 DOM 回归 |
 | `tests/backend/` | 后端权限、存储、账号和业务回归 |
 | `tests/flow/` | 本地 Copilot／Flow 服务回归 |
+| `tests/helpers/` | 测试共用辅助函数，包括平台对应的私有文件权限检查 |
 | `tests/fixtures/` | 测试专用素材；`tests/model.test.mjs` 为业务模型回归 |
 | `scripts/build/` | 正式前端构建、PDF 引擎和字体构建 |
 | `scripts/dev/` | 4173 静态演示、8787 账号开发服务、手机预览、一键登录与空种子设置 |
 | `scripts/flow/` | 本地 Copilot SDK、连接、会话归档及运行桥接 |
 | `scripts/lib/` | 工具共用路径配置 |
+| `scripts/checks/` | 综合测试收集与执行入口 |
 | `scripts/legacy/` | 旧 Safari／Dashboard 发布及手动检查脚本，只在明确需要时运行；其中 `qa/` 为历史浏览器检查 |
 | `public/` | 对外字体、品牌、图片与 vendor 资源；根 favicon 和 Flow 图标源文件在 `public/icons/` |
 | `docs/` | 产品和维护文档 |
@@ -53,13 +55,26 @@ npm run setup:local
 npm start
 npm run dev:accounts
 npm run build:cloud
+npm run check:js
+npm run check:i18n
+npm run test:all
 npm test
 npm run test:frontend
 npm run test:backend
 npm run test:flow
 ```
 
-`test:flow` 包含本地 Flow runtime 测试。历史手动检查脚本不在这些自动测试命令里；不要批量执行 `scripts/legacy/`，其中包含真实发布和迁移操作。
+`test:all` 是综合回归入口：自动收集 `tests/` 根目录和子目录的全部 `*.test.mjs`，包括前端、后端、本地 Flow 与根目录业务测试，每个文件只运行一次。它直接调用 Node 测试运行器，不串联现有分组命令，因此不会重复执行同时属于 `test:frontend` 和 `test:flow` 的 `flow-ui.test.mjs`。运行前自动执行空种子设置，已有种子使用独占创建保护，不会被覆盖。可用 `npm run test:all -- --list` 只查看收集清单，不创建种子、不执行测试；Node 测试选项使用 `--test-option=value` 形式传递，例如 `npm run test:all -- --test-concurrency=2`。
+
+`npm test` 保留快速业务模型回归；`test:frontend`、`test:backend`、`test:flow` 保留定向入口。`test:flow` 包含本地 Flow runtime 测试。历史手动检查脚本不在这些自动测试命令里；不要批量执行 `scripts/legacy/`，其中包含真实发布和迁移操作。
+
+`check:js` 使用 ESLint 的 `no-undef` 检查 `src/`、`backend/`、现行 `scripts/` 和 `tests/`，声明浏览器、Node、Worker 的标准全局，不执行产品代码。它用于拦截未声明的函数或变量，不引入格式化要求。构建产物、私有目录、外部静态库及冻结的 `scripts/legacy/` 不参与检查。
+
+### Flow 权限测试的平台差异
+
+Linux/macOS 保留文件 `0600`、目录 `0700` 的精确 POSIX mode 断言。Windows 的 `stat.mode` 不是 NTFS DACL，只有对应的 POSIX 子测试明确标记跳过；原有功能、租户/个人隔离、凭据不回显及运行目录隔离的断言仍全部执行。
+
+Windows 另使用系统 PowerShell 的只读 `Get-Acl` 检查实际临时文件与目录：所有者须为当前账号、SYSTEM 或 Administrators，当前进程可读写，并拒绝 Everyone、Authenticated Users、Users 这些广泛组的内容读写、删除或权限接管授权。测试不修改系统权限。该检查不把自定义账号/组授权等同于 POSIX 的组/其他用户位，也不是完整的 Windows 有效访问权审计；精确 owner-only mode 仍需 Linux/macOS 的对应测试确认。若临时目录给广泛组开放了访问，Windows ACL 子测试会明确失败，而不会仅因系统类型而忽略。
 
 模型和依赖初始目录的界面测试使用 `tests/fixtures/business-seed.mjs` 的合成记录，通过测试内构建别名加载实际业务模型，不依赖开发者的真实客户目录。其余测试可在 `setup:local` 创建的空种子环境运行；不需要复制私有客户资料来执行测试。
 

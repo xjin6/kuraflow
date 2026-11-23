@@ -208,6 +208,51 @@ test('failed kitchen creation preserves fields and request ID for a safe retry',
   assert.deepEqual(writes[1].body, writes[0].body, 'retry must reuse the idempotency request ID and draft');
 });
 
+test('customer settings submit their captured version and keep the full draft on a stale-save conflict',async t=>{
+  const {window,document,calls}=await fixture(t,{route:call=>{
+    if(call.path==='/api/platform/kitchens')return jsonResponse({kitchens:[{...kitchen,settingsVersion:4}]});
+    if(call.path==='/api/platform/update')return jsonResponse({error:'客户资料已更新，请重新打开设置后再保存。',code:'CUSTOMER_SETTINGS_CHANGED'},409);
+    throw new Error(`Unexpected request: ${call.path}`);
+  }});
+  await until(()=>document.querySelector('[data-action="accounts-kitchen-edit"]'),'kitchen settings did not load');
+  click(document,'[data-action="accounts-kitchen-edit"]');
+  const form=document.getElementById('accounts-kitchen-form');
+  fill(form,{ownerName:'未保存的负责人',contact:'draft@example.test',plan:'未保存的套餐',expiresOn:'2027-01-31'});
+  const draft=Object.fromEntries(new window.FormData(form)),active=form.elements.namedItem('active').checked;
+  submit(window,form);
+  await until(()=>form.querySelector('.accounts-form-error').textContent,'conflict was not displayed');
+  const write=calls.find(call=>call.path==='/api/platform/update');
+  assert.equal(write.body.settingsVersion,4);assert.equal(write.body.active,active);
+  assert.equal(document.getElementById('accounts-kitchen-form'),form);
+  assert.deepEqual(Object.fromEntries(new window.FormData(form)),draft);
+  assert.equal(form.elements.namedItem('active').checked,active);
+  assert.equal(form.querySelector('[type="submit"]').disabled,false);
+  assert.equal(calls.filter(call=>call.path==='/api/platform/kitchens').length,1,'a conflict must not silently reload or rebase the draft');
+  assert.doesNotMatch(document.getElementById('toast-container').textContent,/客户资料已保存/);
+});
+
+test('administrator creation payload conflicts retain the edited draft and do not display success',async t=>{
+  const {window,document,calls}=await fixture(t,{route:call=>{
+    if(call.path==='/api/platform/kitchens')return jsonResponse({kitchens:[kitchen]});
+    if(call.path==='/api/team/list?tenant=tenant-test')return jsonResponse(team());
+    if(call.path==='/api/team/create')return jsonResponse({error:'此创建请求的资料已变更，请核对已创建的管理员。',code:'ACCOUNT_CREATE_CONFLICT'},409);
+    throw new Error(`Unexpected request: ${call.path}`);
+  }});
+  await until(()=>document.querySelector('[data-action="accounts-kitchen-team"]'),'kitchen list did not load');
+  click(document,'[data-action="accounts-kitchen-team"]');
+  await until(()=>document.querySelector('[data-action="accounts-staff-new"]'),'staff controls did not load');
+  click(document,'[data-action="accounts-staff-new"]');
+  const form=document.getElementById('accounts-staff-form');
+  fill(form,{username:'retry-member',password:'Synthetic replacement password',name:'修正姓名',contact:'updated@example.test'});
+  const draft=Object.fromEntries(new window.FormData(form));
+  submit(window,form);
+  await until(()=>form.querySelector('.accounts-form-error').textContent,'creation conflict was not displayed');
+  assert.equal(document.getElementById('accounts-staff-form'),form);
+  assert.deepEqual(Object.fromEntries(new window.FormData(form)),draft);
+  assert.equal(calls.filter(call=>call.path==='/api/team/create').length,1);
+  assert.doesNotMatch(document.getElementById('toast-container').textContent,/管理员已创建，可直接登录/);
+});
+
 for (const scenario of [
   {name: 'owner plus three enabled administrators', accounts: [owner, member(1), member(2), member(3)], used: 3},
   {name: 'disabled administrator frees a seat independently of the owner', accounts: [owner, member(1), member(2), member(3, 'disabled')], used: 2},

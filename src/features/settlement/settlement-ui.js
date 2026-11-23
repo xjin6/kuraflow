@@ -1,9 +1,10 @@
 import {createFileDelivery,pdfFile,openPDFFile,safePDFFilename} from '../../ui/file-delivery.js';
 import {openPDFPrintWindow} from '../../ui/pdf-print.js';
-import {t, tx, ta, setI18nText} from "../../i18n/index.js";
+import {t, tx, ta, setI18nText, getLocale} from "../../i18n/index.js";
 import { orderMonth, orderSettlement, settlementOrders, settlementSummary, monthlySettlement, documentPayable, roundAmount } from '../../shared/settlement-data.js';
 import {documentRecords,documentTemplate,orderDocumentTemplate} from '../../shared/document-templates.js';
 import {issuerForReissue} from '../../shared/document-issuer.js';
+import {deliveryPDFFilename} from '../../shared/document-filename.js';
 
 export function createSettlementUI(ctx) {
   const { model, ui, escape:esc, money, button, icon, modal, activeStore, storeAvatar, company } = ctx;
@@ -16,6 +17,7 @@ export function createSettlementUI(ctx) {
   const records = () => settlementOrders(model,{storeId:ownStore(),month:ui.settlementMonth,includeDemo:ui.settlementDemo,query:ui.query}).map(order=>orderSettlement(model,order,issuer()));
   const price = value => value == null ? tx('待确认') : money(value);
   const stateBadge = order => `<span class="status-badge ${esc(order.stage)}">${tx(stages[order.stage] || order.stage)}</span>`;
+  const monthLabel=month=>/^\d{4}-(0[1-9]|1[0-2])$/.test(month)?new Intl.DateTimeFormat(getLocale(),{year:'numeric',month:'long',timeZone:'Asia/Tokyo'}).format(new Date(month+'-01T12:00:00+09:00')):String(month);
   function updateURL() {
     if (ui.role !== 'admin') return;
     const params = new URLSearchParams({page:'documents'});
@@ -34,12 +36,12 @@ export function createSettlementUI(ctx) {
     const storeIds = new Set(model.state.orders.map(order=>order.storeId));
     const stores = model.state.stores.filter(s=>!s.deletedAt||storeIds.has(s.id));
     const heading = `<div class="page-heading management-heading"><div class="management-heading-main"><h1>${(client ? tx("我的月结与统计") : tx("月结统计"))}</h1><div class="management-tabs" role="tablist" ${ta("aria-label", "结算分区")}>${[['orders','订单结算'],['monthly','月度统计']].map(([key,label])=>`<button class="management-tab ${ui.settlementView===key?'active':''}" role="tab" aria-selected="${ui.settlementView===key}" data-action="settlement-tab" data-tab="${key}"><strong>${tx(label)}</strong></button>`).join('')}</div></div><div class="settlement-profile-slot">${client?"":button(tx("纳品书资料"),"document-profile","secondary",allowed(ctx.canEditDocumentProfile)?"":"data-action-placeholder disabled tabindex=\"-1\" aria-hidden=\"true\"")+button(tx("预购数量"),"preorder-open","secondary",storeId?`data-store="${esc(storeId)}"`:"data-action-placeholder disabled tabindex=\"-1\" aria-hidden=\"true\"")}</div></div>`;
-    const filters = `<div class="settlement-toolbar">${(!client ? `<label class="settlement-filter"><span>${tx("门店")}</span><select class="input" id="settlement-store" ${ta("aria-label", "结算门店")}><option value="">${tx("全部门店")}</option>${stores.map(s=>`<option value="${esc(s.id)}" ${s.id===storeId?'selected':''}>${esc(s.name)}${(s.deletedAt ? tx("（已停用）") : '')}</option>`).join('')}</select></label>` : '')}<label class="settlement-filter"><span>${tx("配送月份")}</span><select class="input" id="settlement-month" ${ta("aria-label", "结算月份")}><option value="">${tx("全部月份")}</option>${months.map(month=>`<option value="${month}" ${month===ui.settlementMonth?'selected':''}>${tx("{0} 月", [month.replace('-',' 年 ')])}</option>`).join('')}</select></label>${(!client&&model.state.orders.some(o=>o.isDemo) ? `<label class="settlement-demo"><input id="settlement-demo" type="checkbox" ${ui.settlementDemo?'checked':''}>${tx("含演示订单")}</label>` : '')}</div>`;
-    const stats = `<div class="stat-grid settlement-metrics">${ctx.statCard('订单数',`${summary.count}<small>${tx("笔")}</small>`,'','clipboard')}${ctx.statCard('已送达',`${summary.delivered}<small>${tx("笔")}</small>`,'','truck')}${ctx.statCard('货品金额',money(summary.amount),summary.unpriced?`${summary.unpriced} 项单价待确认`:'按订单保存单价','wallet')}${ctx.statCard('已送达金额',money(summary.deliveredAmount),'不含运费','check')}</div>`;
+    const filters = `<div class="settlement-toolbar">${(!client ? `<label class="settlement-filter"><span>${tx("门店")}</span><select class="input" id="settlement-store" ${ta("aria-label", "结算门店")}><option value="">${tx("全部门店")}</option>${stores.map(s=>`<option value="${esc(s.id)}" ${s.id===storeId?'selected':''}>${esc(s.name)}${(s.deletedAt ? tx("（已停用）") : '')}</option>`).join('')}</select></label>` : '')}<label class="settlement-filter"><span>${tx("配送月份")}</span><select class="input" id="settlement-month" ${ta("aria-label", "结算月份")}><option value="">${tx("全部月份")}</option>${months.map(month=>`<option value="${esc(month)}" ${month===ui.settlementMonth?'selected':''}>${esc(monthLabel(month))}</option>`).join('')}</select></label>${(!client&&model.state.orders.some(o=>o.isDemo) ? `<label class="settlement-demo"><input id="settlement-demo" type="checkbox" ${ui.settlementDemo?'checked':''}>${tx("含演示订单")}</label>` : '')}</div>`;
+    const stats = `<div class="stat-grid settlement-metrics">${ctx.statCard('订单数',`${summary.count}<small>${tx("笔")}</small>`,'','clipboard')}${ctx.statCard('已送达',`${summary.delivered}<small>${tx("笔")}</small>`,'','truck')}${ctx.statCard('货品金额',money(summary.amount),summary.unpriced?tx('{0} 项单价待确认',[summary.unpriced]):tx('按订单保存单价'),'wallet')}${ctx.statCard('已送达金额',money(summary.deliveredAmount),tx('不含运费'),'check')}</div>`;
     const context = store ? `<div class="settlement-store-context">${storeAvatar(store)}<div><strong>${esc(store.name)}</strong><span>${esc((store.address || t("配送地址待填写")))}</span></div></div>` : '';
     const archive = (model.state.documents || []).filter(doc=>(!storeId||doc.storeId===storeId));
     const payableSummary=`<div class="settlement-payable-summary"><div><span>${tx('按日纳品书应收')}</span><strong>${price(summary.payableAmount)}</strong><span>${tx('取整差额')} ${price(summary.roundingDelta)}</span></div><p>${tx('按同店同配送日汇总，拆分单据分别取整')} · ${tx('旧单保留原金额')}</p></div>`;
-    return heading + filters + stats + payableSummary + `<section class="section-card settlement-card">${context}<div class="section-header"><h2 class="section-title">${(monthly ? tx("月度汇总") : tx("订单明细"))}</h2><span class="settlement-result-count">${(monthly ? monthlySettlement(rows).length+' 条汇总' : rows.length+' 笔订单')}</span></div>${(!rows.length ? ctx.emptyState('暂无订单',storeId?'此门店在所选月份暂无订单。':'选择其他月份或门店查看。','clipboard') : (monthly ? monthlyTable(rows) : orderTable(rows)))}</section>${(archive.length ? `<details class="settlement-archive"><summary>${tx("历史单据")} <span>${archive.length}</span></summary><div>${archive.map(doc=>`<button class="text-button" data-action="document-detail" data-id="${esc(doc.id)}">${esc(doc.customer)} · ${esc((doc.period || doc.date))} ${esc(doc.title)} ${icon('arrow')}</button>`).join('')}</div></details>` : '')}`;
+    return heading + filters + stats + payableSummary + `<section class="section-card settlement-card">${context}<div class="section-header"><h2 class="section-title">${(monthly ? tx("月度汇总") : tx("订单明细"))}</h2><span class="settlement-result-count">${(monthly ? tx('{0} 条汇总',[monthlySettlement(rows).length]) : tx('{0} 笔订单',[rows.length]))}</span></div>${(!rows.length ? ctx.emptyState(tx('暂无订单'),tx(storeId?'此门店在所选月份暂无订单。':'选择其他月份或门店查看。'),'clipboard') : (monthly ? monthlyTable(rows) : orderTable(rows)))}</section>${(archive.length ? `<details class="settlement-archive"><summary>${tx("历史单据")} <span>${archive.length}</span></summary><div>${archive.map(doc=>`<button class="text-button" data-action="document-detail" data-id="${esc(doc.id)}">${esc(doc.customer)} · ${esc((doc.period || doc.date))} ${esc(doc.title)} ${icon('arrow')}</button>`).join('')}</div></details>` : '')}`;
   }
   function orderTable(rows) {
     return `<div class="table-scroll" tabindex="0"><div class="table-scroll-hint">${tx("↔ 左右滑动查看全部列")}</div><table class="settlement-table"><thead><tr><th>${tx("订单 / 门店")}</th><th>${tx("配送日期")}</th><th>${tx("状态")}</th><th>${tx("商品")}</th><th class="align-right">${tx("货品金额")}</th><th class="align-right">${tx("含税金额")}</th><th class="align-right">${tx("单据")}</th></tr></thead><tbody>${rows.map(record=>`<tr><td><button class="product-name-link" data-action="settlement-detail" data-id="${esc(record.id)}">${esc(record.id)}</button><span class="cell-secondary">${esc(record.store.name)}${(record.order.isDemo ? tx(" · 演示") : '')}</span></td><td>${esc(record.order.deliveryDate)}</td><td>${stateBadge(record.order)}</td><td>${tx("{0} 种", [record.lines.length])}</td><td class="align-right settlement-money">${money(record.amount)}${(record.unpriced ? `<span class="cell-secondary">${tx("{0} 项待确认", [record.unpriced])}</span>` : '')}</td><td class="align-right settlement-money">${price(record.gross)}</td><td class="settlement-actions">${button(tx("明细"),'settlement-detail','ghost',`data-id="${esc(record.id)}"`)}${button(tx('查看纳品书'),'order-pdf','secondary',`data-id="${esc(record.id)}" ${ta("aria-label","查看 {0} 纳品书",[record.id])}`,'download')}</td></tr>`).join('')}</tbody></table></div>`;
@@ -63,7 +65,7 @@ export function createSettlementUI(ctx) {
     const record=recordFor(id);
     return exportRecords(documentRecords(record,orderDocumentTemplate(record.order)),el,{open:true});
   }
-  const pdfFilename=(record,label='')=>`${record.store.name}_${record.order.deliveryDate}_納品書_${record.aggregation?.kind==='store-day'?'日合并_':''}${record.id}${label?'_'+label:''}.pdf`;
+  const pdfFilename=deliveryPDFFilename;
   async function recordsForPDF(records) {
     const needsProfile = records.some(record => !record.order.documentIssuer?.issuer?.registrationNumber?.trim());
     const profile = needsProfile && ctx.getDocumentProfile ? (await ctx.getDocumentProfile()).issuer : null;
@@ -72,7 +74,8 @@ export function createSettlementUI(ctx) {
       issuer: issuerForReissue(record.order.documentIssuer?.issuer, profile || {...issuer(), ...record.issuer}),
     }));
   }
-  async function exportRecord(record,el,filename='',{open=true}={}) {
+  async function exportRecord(record,el,_filename='',{open=true}={}) {
+    if(record.recipientConflict)throw new Error('收货方资料不同，请逐笔查看纳品书。');
     if(record.issuerConflict)throw new Error('发行资料不同，请逐笔查看纳品书。');
     if(record.roundingPolicyConflict)throw new Error('原单取整规则不同，请逐笔查看纳品书。');
     if(ui.role==='client'&&record.store.id!==activeStore().id)throw new Error('无法查看该订单。');
@@ -82,7 +85,7 @@ export function createSettlementUI(ctx) {
       const {createOrderPDF}=await import('./order-pdf.js');
       const [resolved] = await recordsForPDF([record]);
       const bytes=await createOrderPDF(resolved);
-      const file=pdfFile(filename||pdfFilename(record),bytes);
+      const file=pdfFile(pdfFilename(record),bytes);
       if(open){await (ctx.openPDFFile||openPDFFile)(file);return;}
       if(delivery.present([file]))return;
       ctx.download(file.name,bytes,'application/pdf');
@@ -90,42 +93,46 @@ export function createSettlementUI(ctx) {
     } finally { if(el.isConnected){el.disabled=false;el.innerHTML=original;} }
   }
   async function exportRecords(entries,el,{open=false}={}) {
+    if(Array.isArray(entries)&&entries.some(({record})=>record.recipientConflict))throw new Error('收货方资料不同，请逐笔查看纳品书。');
     if(Array.isArray(entries)&&entries.some(({record})=>record.issuerConflict))throw new Error('发行资料不同，请逐笔查看纳品书。');
     if(Array.isArray(entries)&&entries.some(({record})=>record.roundingPolicyConflict))throw new Error('原单取整规则不同，请逐笔查看纳品书。');
     if(!Array.isArray(entries)||!entries.length||entries.length>2)throw new Error('无法查看该订单。');
     if(ui.role==='client'&&entries.some(({record})=>record.store.id!==activeStore().id))throw new Error('无法查看该订单。');
-    if(entries.length===1){const {record,kind,label}=entries[0];return exportRecord(record,el,pdfFilename(record,kind==='general'?'':t(label)),{open});}
+    if(entries.length===1)return exportRecord(entries[0].record,el,'',{open});
     const original=el.innerHTML;el.disabled=true;setI18nText(el,()=>t('生成中…'),'textContent');
     try {
       const {createOrderPDF}=await import('./order-pdf.js');
       const records = await recordsForPDF(entries.map(entry => entry.record));
-      const files=Object.create(null);
+      const files=Object.create(null),pdfs=[];
       // Build both documents before starting a single download. Mobile browsers
       // may block a second automatic download; partial generation downloads none.
       for(const [index, record] of records.entries()){
-        files[safePDFFilename(pdfFilename(record,t(entries[index].label)))]=await createOrderPDF(record);
+        const bytes=await createOrderPDF(record),file=pdfFile(pdfFilename(record),bytes);
+        pdfs.push(file);
+        const group=entries[index].kind==='beverages'?'beverages':entries[index].kind==='other'?'other':String(index+1);
+        files[group+'/'+file.name]=bytes;
       }
-      const record=entries[0].record,filename=`${record.store.name}_${record.order.deliveryDate}_${record.id}_纳品书.zip`.replace(/[\\/:*?"<>|]/g,'_');
-      const pdfs=Object.entries(files).map(([name,bytes])=>pdfFile(name,bytes));
+      const record=entries[0].record,filename=safePDFFilename(pdfFilename(record)).replace(/\.pdf$/i,'.zip');
       if(open){
         // Split templates remain separate generated notes, opened together as
         // consecutive PDF pages without changing their amounts or rounding.
         const {PDFDocument}=await import('../../../public/vendor/pdf-engine.js');
         const combined=await PDFDocument.create();
         for(const file of pdfs){const source=await PDFDocument.load(new Uint8Array(await file.arrayBuffer()));for(const page of await combined.copyPages(source,source.getPageIndices()))combined.addPage(page);}
-        const file=pdfFile(pdfFilename(record,t('全部分组')),await combined.save());await (ctx.openPDFFile||openPDFFile)(file);return;
+        const file=pdfFile(pdfFilename(record),await combined.save());await (ctx.openPDFFile||openPDFFile)(file);return;
       }
       const {zipSync}=await import('../../../public/vendor/zip-engine.js'),zip=zipSync(files,{level:0});
-      if(delivery.present(pdfs,new File([zip],filename,{type:'application/zip'})))return;
+      if(delivery.present(pdfs,new File([zip],filename,{type:'application/zip'}),entries.map(entry=>entry.label)))return;
       ctx.download(filename,zip,'application/zip');ctx.toast('纳品书已导出。');
     }finally{if(el.isConnected){el.disabled=false;el.innerHTML=original;}}
   }
   async function printRecords(entries,el) {
+    if(Array.isArray(entries)&&entries.some(({record})=>record.recipientConflict))throw new Error('收货方资料不同，请逐笔查看纳品书。');
     if(Array.isArray(entries)&&entries.some(({record})=>record.issuerConflict))throw new Error('发行资料不同，请逐笔查看纳品书。');
     if(Array.isArray(entries)&&entries.some(({record})=>record.roundingPolicyConflict))throw new Error('原单取整规则不同，请逐笔查看纳品书。');
     if(!Array.isArray(entries)||!entries.length||entries.length>2)throw new Error('无法查看该订单。');
     if(ui.role==='client'&&entries.some(({record})=>record.store.id!==activeStore().id))throw new Error('无法查看该订单。');
-    const job=(ctx.openPrintWindow||openPDFPrintWindow)(),original=el.innerHTML;
+    const job=(ctx.openPrintWindow||openPDFPrintWindow)({filename:pdfFilename(entries[0].record)}),original=el.innerHTML;
     el.disabled=true;setI18nText(el,()=>t('生成中…'),'textContent');
     try{
       const {createOrderPDF}=await import('./order-pdf.js');

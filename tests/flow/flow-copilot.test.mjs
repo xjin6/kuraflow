@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, stat } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createFlowCopilot, safeFlowError } from '../../scripts/flow/flow-copilot.mjs';
+import {assertPrivatePathPermissions} from '../helpers/private-path-permissions.mjs';
 
 const definition = { name: 'flow_search', description: '只读查询', parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] } };
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -65,7 +66,7 @@ test('status excludes raw auth data and disabled models, isolates runtime and en
   assert.equal(options.env.GITHUB_TOKEN, undefined);
   assert.equal(options.env.GH_TOKEN, undefined);
   assert.ok(options.env.GH_CONFIG_DIR.startsWith(h.directory));
-  assert.equal((await stat(h.directory)).mode & 0o777, 0o700);
+  await assertPrivatePathPermissions(t,h.directory,0o700);
 });
 
 test('tenant token is passed explicitly to isolated SDK and omitted from public status', async t => {

@@ -86,3 +86,33 @@ test('permanent task deletion requires a separate confirmation and removes compl
  await click(`[data-action="business-task-delete"][data-id="${id}"]`);assert.equal(model.state.manualTasks.length,3);assert.match(document.querySelector('#task-delete-form').textContent,/无法恢复/);
  await tasks.handleSubmit(document.querySelector('#task-delete-form'));assert.equal(model.state.manualTasks.length,2);assert.equal(document.querySelector(`[data-manual-id="${id}"]`),null);
 });
+
+test('a late task save cannot close a new product form or navigate back to tasks',async t=>{
+ const h=fixture(t);let release;h.model.addManualTask=()=>new Promise(resolve=>release=resolve);
+ await h.click('[data-action="business-task-add"]');const original=h.document.querySelector('#manual-task-form');original.elements.title.value='等待保存的待办';
+ const pending=h.tasks.handleSubmit(original);assert.equal(original.elements.title.disabled,true);
+ h.context.closeOverlay();h.document.getElementById('overlay-root').innerHTML='<form id="product-form"><input name="name" value="新商品草稿"></form>';
+ const next=h.document.getElementById('product-form');h.window.history.replaceState(null,'','?page=catalogue');
+ release({id:'saved'});await pending;
+ assert.equal(h.document.getElementById('product-form'),next);assert.equal(next.elements.name.value,'新商品草稿');assert.equal(h.window.location.search,'?page=catalogue');
+});
+
+test('a late edit keeps the reopened task form and its newer draft intact',async t=>{
+ const h=fixture(t),id=h.model.state.manualTasks[0].id;let release;const update=h.model.updateManualTask.bind(h.model);
+ h.model.updateManualTask=(...args)=>new Promise(resolve=>{release=()=>resolve(update(...args));});
+ await h.click(`[data-action="business-task-edit"][data-id="${id}"]`);const original=h.document.querySelector('#manual-task-form');original.elements.title.value='第一次编辑';original.elements.title.dispatchEvent(new h.window.Event('input',{bubbles:true}));
+ const pending=h.tasks.handleSubmit(original);h.context.closeOverlay();await h.click(`[data-action="business-task-edit"][data-id="${id}"]`);
+ const next=h.document.querySelector('#manual-task-form');next.elements.title.value='继续编辑的新草稿';next.elements.title.dispatchEvent(new h.window.Event('input',{bubbles:true}));
+ release();await pending;assert.equal(h.document.querySelector('#manual-task-form'),next);assert.equal(next.elements.title.value,'继续编辑的新草稿');
+ h.context.closeOverlay();await h.click(`[data-action="business-task-edit"][data-id="${id}"]`);assert.equal(h.document.querySelector('#manual-task-form').elements.title.value,'继续编辑的新草稿');
+});
+
+test('late task deletion and save failure leave a subsequently opened dialog unchanged',async t=>{
+ for(const deletion of [true,false]){
+  const h=fixture(t),id=h.model.state.manualTasks[0].id;let settle;
+  if(deletion){h.model.purgeManualTask=()=>new Promise(resolve=>settle=resolve);await h.click(`[data-action="business-task-delete"][data-id="${id}"]`);}
+  else{h.model.updateManualTask=()=>new Promise((resolve,reject)=>settle=()=>reject(Object.assign(new Error('保存冲突'),{status:409})));await h.click(`[data-action="business-task-edit"][data-id="${id}"]`);}
+  const pending=h.tasks.handleSubmit(h.document.querySelector('form'));h.context.closeOverlay();h.document.getElementById('overlay-root').innerHTML='<form id="unrelated"><textarea>新的备注</textarea></form>';const next=h.document.getElementById('unrelated');settle();await pending;
+  assert.equal(h.document.getElementById('unrelated'),next);assert.equal(next.querySelector('textarea').value,'新的备注');
+ }
+});

@@ -13,6 +13,8 @@
     "dev:accounts": "npm run build:cloud && node scripts/dev/dev-accounts.mjs",
     "test:frontend": "node --test tests/frontend/*.test.mjs",
     "test:flow": "node --test tests/flow/*.test.mjs tests/frontend/flow-ui.test.mjs",
+    "test:all": "node scripts/checks/run-tests.mjs",
+    "check:js": "eslint src backend scripts tests eslint.config.js",
     "check:i18n": "node scripts/i18n/check-catalogs.mjs"
   },
   "dependencies": {
@@ -29,6 +31,8 @@
     "@github/copilot-sdk": "^1.0.22",
     "acorn": "^8.19.0",
     "esbuild": "^0.25.12",
+    "eslint": "^9.39.5",
+    "globals": "^16.5.0",
     "jsdom": "^26.1.0",
     "parse5": "^8.0.1",
     "wrangler": "^4.146.0"

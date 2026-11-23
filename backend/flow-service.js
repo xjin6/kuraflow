@@ -1,5 +1,6 @@
 import {createAttachmentStore,attachmentContext} from './flow-attachments.js';
 import {handleDispatch} from './dispatch-service.js';
+import {assertBusinessClient} from './client-compatibility.js';
 import {cleanAttachmentRefs} from '../src/shared/flow-attachment-data.js';
 import {getIdentity} from './accounts.js';
 import {createFlowDataContext, flowToolDefinitions, runFlowTool} from './flow-tools.js';
@@ -124,6 +125,7 @@ export async function handleFlow(request, env, ctx, {identity=getIdentity,store,
     const dispatchRoute=/^\/api\/flow\/dispatch\/(recognize|confirm)$/.exec(url.pathname);
     if(dispatchRoute) {
       if(request.method!=='POST')fail('接口不存在。',404);
+      if(dispatchRoute[1]==='confirm')assertBusinessClient(request);
       return json(await handleDispatch({kind:dispatchRoute[1],request,env,principal,identity,store,provider,getPolicy:readPolicy,attachmentStore,body:await readBody(request,200000)}));
     }
     const attachmentPrefix=dispatchRequest?'/api/flow/dispatch/attachments':'/api/flow/attachments';
@@ -194,7 +196,7 @@ export async function handleFlow(request, env, ctx, {identity=getIdentity,store,
     pendingLease=null;return response;
   } catch(error) {
     if(pendingLease)try{await store.releaseLease(pendingLease.scope,pendingLease.owner);}catch{}
-    return json({error:cleanError(error)},errorStatus(error));
+    return json({error:cleanError(error),...(error.code==='CLIENT_UPDATE_REQUIRED'?{code:error.code}:{})},errorStatus(error));
   }
 }
 

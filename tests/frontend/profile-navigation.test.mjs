@@ -207,9 +207,9 @@ test('individual store orders retain saved item names and units when catalogue c
   assert.match(text,/下单时的商品名/);assert.match(text,/已归档商品/);assert.match(text,/2\s+箱/);assert.doesNotMatch(text,/改名后的目录商品/);
 });
 
-test('slow order submission locks cart fields across page navigation and restores them on failure',async t=>{
+for(const failure of ['network','validation'])test(`slow order submission retains navigation locks and handles ${failure} failure according to certainty`,async t=>{
   const state=makeState();state.products=[{id:'p1',name:'待提交商品',unit:'袋',category:'冷冻品',stockUnlimited:true,saleUnits:[{unit:'袋',perBase:1},{unit:'箱',perBase:.1}]}];state.prices={'store-a':{p1:100}};state.cart={p1:2};state.cartNote='原备注';state.cartDeliveryDate='2030-01-02';
-  let rejectSubmission;const waiting=new Promise((resolve,reject)=>rejectSubmission=reject),sent=[];
+  let resolveSubmission,rejectSubmission;const waiting=new Promise((resolve,reject)=>{resolveSubmission=resolve;rejectSubmission=reject;}),sent=[];
   const {document,window}=await fixture(t,{url:'https://profile.example.test/?login=store&page=products',person:principal({role:'store',storeId:'store-a'}),initialState:state,requestOverride:(route,body)=>{if(route==='/api/commands'){sent.push(body);return waiting;}}});
   document.querySelector('#order-note').dispatchEvent(new window.Event('input',{bubbles:true}));
   document.querySelector('[data-action="submit-order"]').click();await until(()=>sent.length===1);
@@ -217,8 +217,13 @@ test('slow order submission locks cart fields across page navigation and restore
   click(document,'.nav-list [data-page="my-orders"]');await until(()=>document.querySelector('h1')?.textContent==='我的订单');
   click(document,'[data-action="client-products"]');await until(()=>document.querySelector('[data-cart-input]'));
   assert.equal(document.querySelector('[data-cart-input]').disabled,true);assert.equal(document.querySelector('#order-note').value,'原备注');
-  rejectSubmission(new TypeError('simulated network failure'));await until(()=>!document.querySelector('[data-action="submit-order"]').disabled);
-  assert.equal(document.querySelector('[data-cart-input]').value,'2');assert.equal(document.querySelector('[data-cart-input]').disabled,false);assert.equal(document.querySelector('#order-note').value,'原备注');assert.equal(document.querySelector('#order-note').disabled,false);assert.equal(sent.length,1);
+  if(failure==='network')rejectSubmission(new TypeError('simulated network failure'));
+  else resolveSubmission(response({error:'明确拒绝本次保存'},400));
+  await until(()=>!document.querySelector('[data-action="submit-order"]').disabled);
+  const uncertain=failure==='network';
+  assert.equal(document.querySelector('[data-cart-input]').value,'2');assert.equal(document.querySelector('[data-cart-input]').disabled,uncertain);assert.equal(document.querySelector('#order-note').value,'原备注');assert.equal(document.querySelector('#order-note').disabled,uncertain);assert.equal(sent.length,1);
+  assert.equal(document.querySelector('[data-action="submit-order"]').textContent.includes('核对上次提交'),uncertain);
+  assert.equal(document.querySelector('[data-order-submit-status]').hidden,!uncertain);
   assert.match(window.localStorage.getItem('kuraflow-draft:tenant-test:person-owner'),/原备注/);
 });
 

@@ -2,6 +2,7 @@ import {test,before,after} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile,readdir} from 'node:fs/promises';
 import {Miniflare,convertV4MiniflareOptions} from 'miniflare';
+import {BUSINESS_CLIENT_HEADER,businessClientHeaders} from '../../src/shared/business-client.js';
 import {seedTenant,loadState,getState,executeCommand,tokyoToday} from '../../backend/repository.js';
 import {getIdentity} from '../../backend/accounts.js';
 import {hashToken} from '../../backend/auth.js';
@@ -21,7 +22,7 @@ async function fixture({plan=false,unpriced=false}={}){
  await db.batch([db.prepare('INSERT INTO organizations(tenant_id,code,created_at) VALUES(?,?,1)').bind(tenantId,'ORG-'+tenantId),db.prepare("INSERT INTO staff_accounts(id,login_id,tenant_id,role,account_role,name,contact,status,created_at) VALUES(?,?,?,'admin','member','操作员','','active',1)").bind(userId,userId,tenantId),db.prepare('INSERT INTO account_sessions(hash,account_id,expires,version) VALUES(?,?,?,0)').bind(await hashToken(token),userId,Math.floor(Date.now()/1000)+3600),db.prepare("INSERT INTO tenant_features(tenant_id,flow_enabled,flow_model,version,updated_at) VALUES(?,1,'fixture-model',1,'now')").bind(tenantId)]);
  await db.prepare("INSERT INTO tenant_dispatch_features(tenant_id,enabled,updated_at) VALUES(?,1,'now')").bind(tenantId).run();
  const env={DB:db,PUBLIC_ORIGIN:origin,LOCAL_TEST:'0',STORE_CODE_KEY:'a'.repeat(64)};
- const req=(kind,body,extra={})=>new Request(origin+'/api/flow/dispatch/'+kind,{method:'POST',headers:{Origin:origin,'Content-Type':'application/json',Cookie:'__Host-kuraflow_account='+token,...extra},body:JSON.stringify(body)});
+ const req=(kind,body,extra={})=>new Request(origin+'/api/flow/dispatch/'+kind,{method:'POST',headers:businessClientHeaders({Origin:origin,'Content-Type':'application/json',Cookie:'__Host-kuraflow_account='+token,...extra}),body:JSON.stringify(body)});
  const principal=await getIdentity(req('recognize',{}),env),model=Object.create(KitchenModel.prototype);model.state=(await loadState(db,tenantId)).state;
  const catalogue=dispatchCatalogue(model,'s1');let chats=0;
  const provider={status:async()=>({provider:'copilot',connected:true,model:'fixture-model',models:[{id:'fixture-model'}]}),chat:async opts=>{chats++;assert.deepEqual(opts.toolDefinitions.map(t=>t.name),['flow_prepare_dispatch']);assert.match(opts.systemPrompt,/不能声称已保存/);assert.doesNotMatch(opts.attachments.text,/costPrice/);await opts.runTool('flow_prepare_dispatch',{rows:[{source:'牛骨 2 箱',productId:'p1',unit:'箱',qty:2,reason:''}],warnings:[]});opts.onEvent({type:'reasoning',text:'private thought'});}};
@@ -32,6 +33,11 @@ async function fixture({plan=false,unpriced=false}={}){
 }
 test('recognition uses the platform model and one read-only extraction tool, with no business write',async()=>{
  const h=await fixture(),before=await h.read(),res=await h.handle('recognize',h.base),data=await res.json();assert.equal(res.status,200,JSON.stringify(data));assert.equal(data.draft.rows[0].unit,'箱');assert.equal(data.catalogue[0].units[1].price,3000);assert.equal(data.model,'fixture-model');assert.doesNotMatch(JSON.stringify(data),/private thought|costPrice/);assert.deepEqual(await h.read(),before);
+});
+
+test('dispatch recognition remains read-only and available without the business capability header',async()=>{
+ const h=await fixture(),before=await h.read(),request=h.req('recognize',h.base);request.headers.delete(BUSINESS_CLIENT_HEADER);
+ const response=await handleFlow(request,h.env,{}, {provider:h.provider});assert.equal(response.status,200);assert.equal((await response.json()).draft.rows.length,1);assert.deepEqual(await h.read(),before);
 });
 test('confirmed order uses current store prices, persists history and source, deducts stock once and joins daily orders',async()=>{
  const h=await fixture(),body=h.confirmation(),res=await h.handle('confirm',body),data=await res.json();assert.equal(res.status,200,JSON.stringify(data));const order=data.result;assert.equal(order.items[0].price,3000);assert.equal(order.items[0].productName,'牛骨');assert.equal(order.stage,'pending');assert.equal(order.origin,'assisted_entry');assert.equal(order.isDemo,false);assert.equal(order.createdBy,h.userId);assert.equal(order.entrySource.text,'牛骨2箱');assert.equal((await h.read()).inventory.p1,70);

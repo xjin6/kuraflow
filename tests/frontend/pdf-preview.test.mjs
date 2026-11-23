@@ -69,6 +69,16 @@ test('Escape and Tab are handled inside the dialog and browser Back closes witho
  const h=await fixture(t),originalURL=h.w.location.href,view=await h.show();await view.ready;const first=h.d.querySelector('[data-pdf-action="close"]'),last=h.d.querySelector('.pdf-preview-scroll');first.focus();h.d.dispatchEvent(new h.w.KeyboardEvent('keydown',{key:'Tab',shiftKey:true,bubbles:true,cancelable:true}));assert.equal(h.d.activeElement,last);h.d.dispatchEvent(new h.w.KeyboardEvent('keydown',{key:'Tab',bubbles:true,cancelable:true}));assert.equal(h.d.activeElement,first);assert.equal(h.w.location.href,originalURL);
  h.w.history.back();await tick(30);assert.equal(view.closed,true);assert.equal(h.d.querySelector('.pdf-preview'),null);assert.equal(h.w.location.href,originalURL);const next=await h.show();await next.ready;h.d.dispatchEvent(new h.w.KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));assert.equal(next.closed,true);
 });
+
+test('viewer-owned Back and close do not dispatch a business route change, but real navigation still does',async t=>{
+ for(const method of ['close','back','escape','navigate']){
+  const h=await fixture(t);let routeChanges=0;h.w.addEventListener('popstate',()=>routeChanges++);
+  if(method==='navigate'){h.w.history.replaceState({page:'orders'},'','?page=orders');h.w.history.pushState({page:'documents'},'','?page=documents');}
+  const view=await h.show();await view.ready;
+  if(method==='back')h.w.history.back();else if(method==='escape')h.d.dispatchEvent(new h.w.KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));else if(method==='navigate')h.w.history.go(-2);else view.close();
+  await tick(30);assert.equal(view.closed,true);assert.equal(routeChanges,method==='navigate'?1:0);if(method==='navigate')assert.equal(h.w.location.search,'?page=orders');
+ }
+});
 test('background app replacement stays inert and a detached origin receives a safe focus fallback',async t=>{
  const h=await fixture(t),view=await h.show();await view.ready;const old=h.d.getElementById('app'),newApp=h.d.createElement('main');newApp.id='app';newApp.innerHTML='<button id="new-origin">New page</button>';old.replaceWith(newApp);await tick();assert.equal(newApp.hasAttribute('inert'),true);h.d.getElementById('new-origin').focus();assert.ok(h.d.querySelector('.pdf-preview').contains(h.d.activeElement));view.close();assert.equal(newApp.hasAttribute('inert'),false);assert.equal(h.d.activeElement,newApp);
 });

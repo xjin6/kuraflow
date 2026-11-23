@@ -27,6 +27,25 @@ test('an uncertain save locks draft editing and retries the original request ID'
  const h=await setup(t,{saveError:true});await h.api.handleAction('dispatch-review',{});await h.api.handleAction('dispatch-confirm',{});const first=h.calls.find(x=>x[0]==='save')[1];assert.ok(h.w.document.querySelector('[data-action="dispatch-retry-save"]'));assert.ok(h.w.document.querySelector('fieldset[disabled]'));
  await h.api.handleAction('dispatch-clear',{});assert.equal(h.w.document.querySelector('#overlay').textContent,'');await h.api.handleAction('dispatch-retry-save',{});const saves=h.calls.filter(x=>x[0]==='save');assert.equal(saves.length,2);assert.equal(saves[1][1].requestId,first.requestId);
 });
+
+test('a client-update gate preserves the original assisted-order request across refresh and shows an explicit refresh message',async t=>{
+ const h=await setup(t),key='kuraflow-dispatch:'+JSON.stringify(['t1','u1']);
+ await h.api.handleAction('dispatch-review',{});const original=JSON.parse(h.w.sessionStorage.getItem(key));
+ h.model.confirmDispatchOrder=async()=>{throw Object.assign(new Error('outdated client'),{status:409,code:'CLIENT_UPDATE_REQUIRED'});};
+ await h.api.handleAction('dispatch-confirm',{});const pending=JSON.parse(h.w.sessionStorage.getItem(key));
+ assert.equal(pending.uncertain,true);assert.equal(pending.requestId,original.requestId);assert.deepEqual(pending.confirmBody,original.confirmBody);assert.deepEqual(pending.rows,original.rows);
+ assert.match(h.w.document.querySelector('.dispatch-error').textContent,/页面已更新，请刷新后继续/);assert.ok(h.w.document.querySelector('fieldset[disabled]'));assert.ok(h.w.document.querySelector('[data-action="dispatch-retry-save"]'));
+ const refreshed=await setup(t,{draft:pending});await refreshed.api.handleAction('dispatch-retry-save',{});const saved=refreshed.calls.find(([type])=>type==='save')[1];
+ assert.deepEqual(JSON.parse(JSON.stringify(saved)),original.confirmBody);assert.equal(JSON.parse(refreshed.w.sessionStorage.getItem(key)).uncertain,false);
+});
+
+test('a client-update gate also retains an unresolved document-template request',async t=>{
+ const order=receiptOrder(),h=await setup(t,{draft:{saved:order,documentTemplate:'general'},initialOrders:[order],templateError:Object.assign(new Error('outdated client'),{status:409,code:'CLIENT_UPDATE_REQUIRED'})});
+ const select=h.w.document.querySelector('[data-dispatch-field="documentTemplate"]');select.value='beverage-split';await h.api.handleChange(select);
+ const key='kuraflow-dispatch:'+JSON.stringify(['t1','u1']),pending=JSON.parse(h.w.sessionStorage.getItem(key));assert.ok(pending.templateChange?.requestId);assert.equal(pending.templateChange.template,'beverage-split');
+ assert.match(h.w.document.querySelector('.dispatch-error').textContent,/页面已更新，请刷新后继续/);
+ await h.api.handleAction('dispatch-retry-template',{});assert.deepEqual(JSON.parse(h.w.sessionStorage.getItem(key)).templateChange,pending.templateChange);assert.equal(h.exports.length,0);
+});
 test('recognition sends only the selected store, date and source; response stays an editable draft',async t=>{
  const h=await setup(t,{draft:{rows:[]}});await h.api.handleAction('dispatch-recognize',{});const sent=h.calls.find(x=>x[0].endsWith('/recognize'))[1];assert.deepEqual(Object.keys(sent).sort(),['attachments','deliveryDate','storeId','text']);assert.equal(sent.storeId,'s1');assert.match(h.w.document.body.textContent,/名称不明确/);assert.equal(h.calls.filter(x=>x[0]==='save').length,0);
 });

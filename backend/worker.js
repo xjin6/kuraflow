@@ -7,6 +7,7 @@ import { getDocumentProfile, saveDocumentProfile } from './document-profile.js';
 import { listNotifications, markNotificationsRead } from './notifications.js';
 import {avatarRoutes,handleAvatars} from './avatars.js';
 import {getOrderCalendar} from './order-calendar.js';
+import {assertBusinessClient} from './client-compatibility.js';
 
 const securityHeaders = {
   'X-Content-Type-Options': 'nosniff',
@@ -105,10 +106,11 @@ export default {
       }
       if (principal.role==='platform') return json({error:'平台账号请使用客户管理入口。'},403);
       if(path==='/api/document-files'||path.startsWith('/api/document-files/')){if(request.method==='POST')mutationOrigin(request,env);return await handleDocumentFiles(request,requestEnv,principal,{writeGuard:request.method==='POST'?await accountMutationGuard(request,requestEnv,principal):undefined});}
-      if (request.method === 'GET' && path === '/api/state') return json({...await getState(env.DB,principal),principal});
+      if (request.method === 'GET' && path === '/api/state') {assertBusinessClient(request);return json({...await getState(env.DB,principal),principal});}
       if (request.method === 'GET' && path === '/api/order-calendar') return json(await getOrderCalendar(requestEnv.DB,principal,new URL(request.url).searchParams));
       if (request.method === 'GET' && path === '/api/document-profile') return json(await getDocumentProfile(env.DB,principal));
       if (request.method === 'GET' && path === '/api/order-history') {
+        assertBusinessClient(request);
         const params=new URL(request.url).searchParams;
         return json(await getOrderHistory(env.DB,principal,{cursor:Number(params.get('cursor')||0),revision:params.has('revision')?Number(params.get('revision')):undefined}));
       }
@@ -128,6 +130,7 @@ export default {
       if (path === '/api/document-profile') return json(await saveDocumentProfile(env.DB,principal,await readJSON(request,8192),{writeGuard:await accountMutationGuard(request,env,principal)}));
       if (path === '/api/images') return await uploadImage(request,env,principal);
       if (path === '/api/commands') {
+        assertBusinessClient(request);
         const command = await readJSON(request);
         if(command?.type==='createDispatchOrder')fail('请从开货纳品页面核对并保存。',403);
         const image = ['addProduct', 'addStore', 'updateStore'].includes(command?.type)

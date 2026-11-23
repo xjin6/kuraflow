@@ -1,5 +1,7 @@
 import { KitchenModel } from '../shared/data.js';
 import {storeOrderExpectedQuotes} from '../features/orders/store-order-editor.js';
+import {createOrderSubmissionStore} from '../shared/order-submission.js';
+import {businessClientHeaders} from '../shared/business-client.js';
 
 export const isCloud = Boolean(globalThis.__KURAFLOW_SESSION__);
 export const principal = globalThis.__KURAFLOW_SESSION__?.principal || null;
@@ -14,11 +16,14 @@ export function imageDataBlob(data) {
 
 export async function cloudRequest(path, body, options = {}) {
   let response;
+  const headers=businessClientHeaders(options.headers);
+  if(body!==undefined&&!Object.keys(headers).some(name=>name.toLowerCase()==='content-type'))headers['Content-Type']='application/json';
   try {
     response = await fetch(path, {
       credentials: 'same-origin', cache: 'no-store',
       ...(body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
       ...options,
+      headers,
     });
   } catch (error) {
     if (options.signal?.aborted) throw options.signal.reason || error;
@@ -51,6 +56,15 @@ export function createCloudModel(session) {
   try { storage = window.localStorage; } catch { /* Drafts can live in memory. */ }
   let draft = {};
   try { draft = JSON.parse(storage?.getItem(draftKey) || '{}'); } catch { /* Ignore damaged drafts. */ }
+  const submissionStore = createOrderSubmissionStore(storage, session.principal);
+  model.getPendingOrderSubmission = () => {
+    try { const saved = submissionStore.read(); return saved ? {requestId:saved.requestId,deliveryDate:saved.args[2],units:Object.fromEntries(Object.entries(saved.args[4]).filter(([id,unit])=>Number(saved.args[1][id])>0&&typeof unit==='string'&&unit.length>0&&unit.length<=32))} : null; }
+    catch { return storage ? {unreadable:true} : null; }
+  };
+  model.getCartQuote = (storeId,productId,unit) => {
+    try {const saved=submissionStore.read(),quote=saved?.expectedQuotes?.[productId];if(saved?.args[0]===storeId&&quote?.unit===unit)return {...quote};}catch{/* Corrupt recovery remains blocked; the catalogue can still be displayed. */}
+    return model.getUnitQuote(storeId,productId,unit);
+  };
   model.pending = 0;
   model.revision = session.revision;
   model.state = session.state;
@@ -74,9 +88,10 @@ export function createCloudModel(session) {
     for (const id of Object.keys(model.state.cart)) {
       if (!model.getProduct(id) || model.getProduct(id).deletedAt) { delete model.state.cart[id]; delete model.state.cartUnits[id]; }
     }
-    if (session.principal.role === 'store') model.normalizeStoreCart(session.principal.storeId);
+    if (session.principal.role === 'store' && !model.getPendingOrderSubmission()) model.normalizeStoreCart(session.principal.storeId);
   };
   model.state = { ...session.state, ...draft };
+  try {const saved=submissionStore.read();if(saved)Object.assign(model.state,{activeStoreId:saved.args[0],cart:{...saved.args[1]},cartUnits:{...saved.args[4]},cartDeliveryDate:saved.args[2],cartNote:saved.args[3]});}catch{/* Recovery UI reports unreadable storage without issuing another request. */}
   apply(session.state);
   model.save = () => {
     const { cart, cartUnits, cartNote, cartDeliveryDate, activeStoreId } = model.state;
@@ -110,12 +125,12 @@ export function createCloudModel(session) {
         if (data.state) apply(data.state);
         model.revision = data.revision ?? model.revision;
         keys.delete(fingerprint);
-        model.save();
+        if(type!=='submitOrder')model.save();
         window.dispatchEvent(new CustomEvent('kuraflow-notifications-changed'));
         return data.result;
       } catch (error) {
-        if (error.status && error.status < 500) keys.delete(fingerprint);
-        if (error.status === 409) {
+        if (error.code!=='CLIENT_UPDATE_REQUIRED' && error.status && error.status < 500) keys.delete(fingerprint);
+        if (error.status === 409 && error.code!=='CLIENT_UPDATE_REQUIRED') {
           const current = await cloudRequest('/api/state');
           apply(current.state); model.revision = current.revision;
           window.dispatchEvent(new CustomEvent('kuraflow-state-changed'));
@@ -160,16 +175,58 @@ export function createCloudModel(session) {
   model.addProduct = async product => model.command('addProduct', [await withUploadedImage(product)]);
   model.addStore = async store => model.command('addStore', [await withUploadedImage(store)]);
   model.updateStore = async (storeId, store) => model.command('updateStore', [storeId, await withUploadedImage(store)]);
-  model.submitOrder = async (storeId, cart, date, note) => {
-    const units = { ...model.state.cartUnits };
-    const expectedQuotes = Object.fromEntries(Object.keys(cart).filter(id => Number(cart[id]) > 0).map(id => {
-      const unit = model.getCartUnit(id), quote = model.getUnitQuote(storeId, id, unit);
-      units[id] = unit;
-      return [id, { unit, price: quote.price, taxBasis: quote.taxBasis, taxRate: quote.taxRate, perBase: model.getUnitFactor(id, unit) }];
-    }));
-    const result = await model.command('submitOrder', [storeId, { ...cart }, date, note, units], { expectedQuotes });
-    model.state.cart = {}; model.state.cartUnits = {}; model.state.cartNote = ''; model.state.cartDeliveryDate = ''; model.save();
-    return result;
+  let submittingOrder = null;
+  model.submitOrder = (storeId, cart, date, note) => {
+    if (submittingOrder) return submittingOrder;
+    let capturedRecovery;
+    try {capturedRecovery=submissionStore.read();}catch(error){return Promise.reject(error);}
+    const run = async () => {
+      // Capture the recovery intent before waiting for another tab's Web Lock.
+      // Its successful cleanup must not turn this queued retry into a new order.
+      let saved = capturedRecovery || submissionStore.read();
+      if (!saved) {
+        const units = {...model.state.cartUnits};
+        const expectedQuotes = Object.fromEntries(Object.keys(cart).filter(id => Number(cart[id]) > 0).map(id => {
+          const unit = model.getCartUnit(id), quote = model.getUnitQuote(storeId, id, unit);
+          units[id] = unit;
+          return [id, {unit, price:quote.price, taxBasis:quote.taxBasis, taxRate:quote.taxRate, perBase:model.getUnitFactor(id, unit)}];
+        }));
+        saved = submissionStore.write({requestId:crypto.randomUUID(),args:[storeId,{...cart},date,note||'',units],expectedQuotes});
+      }
+      try {
+        // Replay the original payload, even when today's prices/cutoff changed.
+        const result = await model.command('submitOrder', saved.args, {expectedQuotes:saved.expectedQuotes,idempotencyKey:saved.requestId});
+        if (!result?.id || result.storeId !== saved.args[0]) throw new Error('服务器响应未完整接收，请重试。');
+        const latestDraft=JSON.parse(storage.getItem(draftKey)||'{}');
+        const latestSubmission=submissionStore.read();
+        const quantities=value=>JSON.stringify(Object.entries(value||{}).filter(([,qty])=>Number(qty)>0).map(([id,qty])=>[id,Number(qty)]).sort(([a],[b])=>a.localeCompare(b)));
+        const sameDraft=latestDraft.activeStoreId===saved.args[0]&&quantities(latestDraft.cart)===quantities(saved.args[1])
+          &&(latestDraft.cartNote||'')===saved.args[3]&&latestDraft.cartDeliveryDate===saved.args[2]
+          &&Object.keys(saved.expectedQuotes).every(id=>(latestDraft.cartUnits?.[id]||saved.expectedQuotes[id].unit)===saved.args[4][id]);
+        let nextDraft=latestDraft;
+        if(latestSubmission?.requestId===saved.requestId){
+          if(sameDraft){
+            nextDraft={cart:{},cartUnits:{},cartNote:'',cartDeliveryDate:'',activeStoreId:saved.args[0]};
+            const encoded=JSON.stringify(nextDraft);storage.setItem(draftKey,encoded);
+            if(storage.getItem(draftKey)!==encoded)throw new Error('无法保存提交状态，请允许本站存储后重试。');
+          }
+          submissionStore.clear(saved.requestId);
+        }
+        // A different tab may already have confirmed this request and started a
+        // fresh draft. Adopt it without overwriting its storage or request key.
+        Object.assign(model.state,{cart:{...nextDraft.cart},cartUnits:{...nextDraft.cartUnits},cartNote:nextDraft.cartNote||'',cartDeliveryDate:nextDraft.cartDeliveryDate||'',activeStoreId:nextDraft.activeStoreId||saved.args[0]});
+        return result;
+      } catch (error) {
+        // Authentication loss/rate limiting cannot prove an earlier attempt
+        // did not commit. Only a definitive validation rejection releases it.
+        if (error.code!=='CLIENT_UPDATE_REQUIRED' && error.status >= 400 && error.status < 500 && ![401,403,408,429].includes(error.status)) submissionStore.clear(saved.requestId);
+        error.submissionUncertain = Boolean(model.getPendingOrderSubmission());
+        throw error;
+      }
+    };
+    const locks = globalThis.navigator?.locks;
+    submittingOrder = (locks ? locks.request(submissionStore.key,run) : run()).finally(() => {submittingOrder = null;});
+    return submittingOrder;
   };
   model.updateStoreOrder = async (orderId,changes,expectedVersion,expectedQuotes,requestId) => {
     const order=model.state.orders.find(row=>row.id===orderId);

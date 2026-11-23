@@ -59,6 +59,7 @@ export function createDailyOrdersUI(ctx) {
       const group=groups(scope()).find(row=>row.key===el.dataset.key);
       if(!group)throw new Error('无法查看该订单。');
       if(!group.day)throw new Error('配送日期待确认');
+      if(group.recipientConflict)throw new Error('收货方资料不同，请逐笔查看纳品书。');
       if(group.issuerConflict)throw new Error('原单发行资料不一致，请逐笔查看纳品书。');
       if(group.roundingPolicyConflict)throw new Error('原单取整规则不同，请逐笔查看纳品书。');
       await ctx.exportRecords(documentRecords(group,documentTemplate(group.order.entrySource?.documentTemplate)),el,{open:true});return true;

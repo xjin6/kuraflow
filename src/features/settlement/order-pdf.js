@@ -41,6 +41,7 @@ async function loadSeal(issuer,provided) {
 
 /** Landscape delivery note. Layout coordinates follow the approved October 17 reference. */
 export async function createOrderPDF(record,{fontBytes,serifFontBytes,sealBytes,issuedDate=tokyoDate()}={}) {
+  if(record.recipientConflict)throw new Error('收货方资料不同，请逐笔查看纳品书。');
   if(record.issuerConflict)throw new Error('发行资料不同，请逐笔查看纳品书。');
   if(record.roundingPolicyConflict)throw new Error('原单取整规则不同，请逐笔查看纳品书。');
   const [sansData,serifData,sealData]=await Promise.all([

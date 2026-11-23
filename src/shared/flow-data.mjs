@@ -2,6 +2,8 @@ import {deliveryItems,deliveryBaseQuantity} from './fulfillment.js';
 /** Local Flow preview: allowlisted, tenant-scoped business observations only. */
 import { savedAmount, deliveryDay, validDay } from './overview-data.js';
 import { KitchenModel } from './data.js';
+import {orderDocumentRoundingPolicy} from './document-templates.js';
+import {publicDocumentRecipient} from './document-recipient.js';
 
 const PAGE_SIZE = 250;
 const MAX_RECORDS = 50000;
@@ -117,9 +119,10 @@ function indexSnapshot(snapshot) {
     select(store, ['id', 'name', 'city', 'prefecture', 'municipality', 'ward', 'prefectureCode', 'municipalityCode', 'wardCode', 'addressDetail', 'address', 'phone', 'contact', 'route', 'deletedAt','quotePlanId']));
   for (const task of state.manualTasks || []) add('task',task.id,task.title || task.id,
     select(task,['id','title','note','dueDate','source','createdAt','updatedAt','completedAt','deletedAt']));
-  for (const order of state.orders || []) add('order', order.id, `${order.storeName || stores.get(order.storeId)?.name || '门店'} · ${order.id}`, {
+  for (const order of state.orders || []) add('order', order.id, `${publicDocumentRecipient(order.documentRecipient)?.store.name || order.storeName || stores.get(order.storeId)?.name || '门店'} · ${order.id}`, {
     ...select(order, ['id', 'storeId', 'storeName', 'date', 'deliveryDate', 'submittedAt', 'stage', 'note', 'departedAt', 'deliveredAt', 'receivedBy', 'issue', 'issueReportedAt', 'shipping', 'shippingTax', 'updatedAt', 'editVersion', 'cancelledAt']),
     isDemo: isDemo(order),
+    documentRoundingPolicy:orderDocumentRoundingPolicy(order),...(publicDocumentRecipient(order.documentRecipient)?{documentRecipient:publicDocumentRecipient(order.documentRecipient)}:{}),
     items: (order.items || []).map(row => select(row, ['productId', 'productName', 'spec', 'qty', 'price', 'packedQty', 'packingConfirmed', 'shortageExcluded', 'shortageQty', 'packingNote', 'unit', 'baseQty', 'taxBasis', 'taxRate'])),
   });
   for (const document of state.documents || []) add('document', document.id, document.title || document.number || document.id, {

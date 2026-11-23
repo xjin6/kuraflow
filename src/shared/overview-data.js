@@ -1,5 +1,7 @@
 import {deliveryItems,deliveryQuantity} from './fulfillment.js';
 import { roundAmount, tokyoDate } from './settlement-data.js';
+import {usesDecimalMoney,sumOrderMoney} from './document-templates.js';
+import {decimalProduct} from './decimal-money.js';
 import { isPackingShortage, orderHasOpenIssue } from './notification-domain.js';
 
 const DAY=86400000;
@@ -21,12 +23,12 @@ export function businessRange(preset='month',start='',end='',today=tokyoDate()) 
 }
 export const deliveryDay=order=>validDay(order.deliveryDate)?order.deliveryDate:validDay(order.date)?order.date:'';
 export function savedAmount(order) {
-  let value=0,missing=0;
+  const amounts=[];let missing=0;
   for(const item of deliveryItems(order)) {
     if(item.price===null||item.price===undefined||item.price===''||!Number.isFinite(Number(item.price)))missing++;
-    else value+=roundAmount(deliveryQuantity(item)*Number(item.price));
+    else amounts.push(usesDecimalMoney(order)?decimalProduct([deliveryQuantity(item),Number(item.price)]):roundAmount(deliveryQuantity(item)*Number(item.price)));
   }
-  return {amount:roundAmount(value),missing};
+  return {amount:sumOrderMoney(order,amounts),missing};
 }
 function summarize(orders) {
   const amounts=orders.map(savedAmount),missing=amounts.reduce((n,row)=>n+row.missing,0);
@@ -66,7 +68,7 @@ export function businessAnalytics(model,range,{includeDemo=false}={}) {
   const products=new Map();
   for(const order of current)for(const line of deliveryItems(order)) {
     if(!products.has(line.productId))products.set(line.productId,{product:model.getProduct(line.productId)||{id:line.productId,name:line.productName||line.productId},amount:0,missing:0,orders:new Set(),quantities:new Map()});
-    const row=products.get(line.productId),value=savedAmount({items:[line]});row.amount=roundAmount(row.amount+value.amount);row.missing+=value.missing;row.orders.add(order.id);
+    const row=products.get(line.productId),value=savedAmount({items:[line],documentRoundingPolicy:order.documentRoundingPolicy});row.amount=roundAmount(row.amount+value.amount);row.missing+=value.missing;row.orders.add(order.id);
     const unit=line.unit||row.product.unit||'单位未记录';row.quantities.set(unit,Math.round(((row.quantities.get(unit)||0)+deliveryQuantity(line))*1000)/1000);
   }
   const orders=actual.filter(order=>inRange(order,range.start,range.end));

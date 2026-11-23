@@ -7,6 +7,7 @@ let activeViewer=null,historyExit=null,openGeneration=0;
 const abort=()=>new DOMException('PDF preview closed','AbortError');
 const safely=fn=>{try{const result=fn();result?.catch?.(()=>{});}catch{}};
 const marker=state=>state&&typeof state==='object'?state[HISTORY_KEY]:null;
+const sameHistoryState=(left,right)=>{try{return JSON.stringify(left)===JSON.stringify(right);}catch{return false;}};
 function defaultDownload(name,file){
   const url=URL.createObjectURL(file),link=document.createElement('a');link.href=url;link.download=name;document.body.append(link);link.click();link.remove();
   // The receiving browser may still be reading the download after preview closes.
@@ -15,7 +16,7 @@ function defaultDownload(name,file){
 function leaveHistory(id,previousState,url){
   if(marker(history.state)!==id)return;
   let done;const promise=new Promise(resolve=>{done=resolve;});historyExit=promise;
-  const finish=()=>{window.removeEventListener('popstate',finish,true);if(historyExit===promise)historyExit=null;done();};
+  const finish=event=>{if(event&&location.href===url&&sameHistoryState(event.state,previousState))event.stopImmediatePropagation();window.removeEventListener('popstate',finish,true);if(historyExit===promise)historyExit=null;done();};
   window.addEventListener('popstate',finish,{once:true,capture:true});
   try{history.back();}catch{safely(()=>history.replaceState(previousState,'',url));finish();}
 }
@@ -90,7 +91,7 @@ export async function showPDFPreview(file,{download=defaultDownload,loadPDFJS=lo
     if(event.key!=='Tab')return;const nodes=focusables(),first=nodes[0]||root,last=nodes.at(-1)||root,current=document.activeElement;
     if(event.shiftKey&&(current===first||!root.contains(current))){event.preventDefault();last.focus();}else if(!event.shiftKey&&(current===last||!root.contains(current))){event.preventDefault();first.focus();}
   }
-  function popstate(event){if(marker(event.state)!==id)dispose('back');}
+  function popstate(event){if(marker(event.state)!==id){if(historyOwned&&location.href===url&&sameHistoryState(event.state,baseState))event.stopImmediatePropagation();dispose('back');}}
   function pagehide(){dispose('pagehide');}
   function geometry(row){const width=cssWidth();row.host.style.width=width+'px';row.host.style.height=width*(row.ratio||defaultRatio)+'px';}
   function enqueue(row){if(closed||!row.wanted||row.state==='ready'||row.state==='queued'||row.state==='rendering')return;row.state='queued';queue.push(row);void pump();}

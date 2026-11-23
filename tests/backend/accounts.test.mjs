@@ -5,6 +5,7 @@ import {Miniflare, convertV4MiniflareOptions} from 'miniflare';
 import worker from '../../backend/worker.js';
 import {provisionPlatform} from '../../backend/accounts.js';
 import {hashToken} from '../../backend/auth.js';
+import {businessClientHeaders} from '../../src/shared/business-client.js';
 
 const origin = 'https://accounts.example';
 const password = 'Test-only member password 2026!';
@@ -31,7 +32,7 @@ after(async () => runtime?.dispose());
 async function call(path, body, cookie = '', headers = {}) {
   const response = await worker.fetch(new Request(origin + path, {
     method:body === undefined ? 'GET' : 'POST',
-    headers:{Origin:origin, 'Content-Type':'application/json', 'CF-Connecting-IP':`198.51.${Math.floor(++counter / 240)}.${counter % 240 + 1}`, Cookie:cookie, ...headers},
+    headers:businessClientHeaders({Origin:origin, 'Content-Type':'application/json', 'CF-Connecting-IP':`198.51.${Math.floor(++counter / 240)}.${counter % 240 + 1}`, Cookie:cookie, ...headers}),
     ...(body === undefined ? {} : {body:JSON.stringify(body)}),
   }), env, {});
   return {status:response.status, data:await response.json(), cookie:response.headers.get('Set-Cookie')?.split(';')[0], headers:response.headers};
@@ -237,6 +238,45 @@ test('concurrent creation permits more than three kitchen admins while retaining
   assert.ok(!JSON.stringify(team).includes('password_hash'));
 });
 
+test('administrator creation retries compare normalized profile fields and the saved password in every portal',async()=>{
+  const kitchen=await kitchenFixture('创建回执核对'),store=await storeFixture(kitchen);
+  for(const cookie of [platform,kitchen.cookie,store.cookie]){
+    const created=await addMember(cookie,{name:'原始姓名',contact:'first@example.test'}),before=await env.DB.prepare('SELECT * FROM staff_accounts WHERE id=?').bind(created.account.id).first();
+    for(const changes of [{name:'不同姓名'},{contact:'second@example.test'},{password:password+' changed'}]){
+      const result=expectStatus(await call('/api/team/create',{...created.body,...changes},cookie),409);
+      assert.equal(result.data.code,'ACCOUNT_CREATE_CONFLICT');
+      assert.deepEqual(await env.DB.prepare('SELECT * FROM staff_accounts WHERE id=?').bind(created.account.id).first(),before);
+    }
+    const replay=expectStatus(await call('/api/team/create',{...created.body,username:created.body.username.toUpperCase(),name:' 原始姓名 ',contact:' first@example.test '},cookie),201);
+    assert.equal(replay.data.account.id,created.account.id);
+    assert.equal((await env.DB.prepare("SELECT COUNT(*) AS n FROM account_audit WHERE action='添加管理员' AND target_id=?").bind(created.account.id).first()).n,1);
+  }
+});
+
+test('simultaneous administrator creations replay only an identical payload and commit one account and audit',async()=>{
+  for(const different of [false,true]){
+    const body={requestId:crypto.randomUUID(),username:'replay-'+(++counter),name:'并发姓名',contact:'same@example.test',password};
+    const second=different?{...body,name:'另一姓名',password:password+' second'}:body;
+    const replies=await Promise.all([call('/api/team/create',body,platform),call('/api/team/create',second,platform)]);
+    assert.deepEqual(replies.map(result=>result.status).sort(),different?[201,409]:[201,201]);
+    if(different)assert.equal(replies.find(result=>result.status===409).data.code,'ACCOUNT_CREATE_CONFLICT');
+    const row=await env.DB.prepare('SELECT name FROM staff_accounts WHERE id=?').bind(body.requestId).first();
+    assert.equal(row.name,replies.find(result=>result.status===201).data.account.name);
+    assert.equal((await env.DB.prepare("SELECT COUNT(*) AS n FROM account_audit WHERE action='添加管理员' AND target_id=?").bind(body.requestId).first()).n,1);
+  }
+});
+
+test('administrator creation retries cannot reinterpret an account edited since the original creation',async()=>{
+  const created=await addMember(platform,{name:'初始资料',contact:'first@example.test'}),changes={name:'之后编辑的资料',contact:'updated@example.test',password:password+' updated'};
+  expectStatus(await call('/api/team/update',{accountId:created.account.id,version:0,action:'edit',username:created.body.username,...changes},platform),200);
+  for(const body of [created.body,{...created.body,...changes}]){
+    const result=expectStatus(await call('/api/team/create',body,platform),409);
+    assert.equal(result.data.code,'ACCOUNT_CHANGED');
+  }
+  const row=await env.DB.prepare('SELECT name,version FROM staff_accounts WHERE id=?').bind(created.account.id).first();
+  assert.equal(row.name,changes.name);assert.equal(row.version,1);
+});
+
 test('member usernames are normalized and globally unique across kitchens and stores, with separate portals', async () => {
   const first = await kitchenFixture('账号命名厨房甲');
   const second = await kitchenFixture('账号命名厨房乙');
@@ -400,7 +440,7 @@ test('tenant suspension revokes all owner and member sessions while retaining da
   const memberCookie = await loginMember(member.account.username);
   const storeMemberCookie = await loginMember(storeMember.account.username, 'store');
   expectStatus(await call('/api/platform/update', {id:kitchen.tenantId, active:false}, kitchen.cookie), 403);
-  expectStatus(await call('/api/platform/update', {id:kitchen.tenantId, active:false}, platform), 200);
+  expectStatus(await call('/api/platform/update', {id:kitchen.tenantId, settingsVersion:0, active:false}, platform), 200);
   for (const cookie of [kitchen.cookie, store.cookie, memberCookie, storeMemberCookie]) {
     assert.equal(await authenticated(cookie), false);
     expectStatus(await call('/api/state', undefined, cookie), 401);
@@ -409,7 +449,7 @@ test('tenant suspension revokes all owner and member sessions while retaining da
   for (const [username, portal] of [[member.account.username, 'kitchen'], [storeMember.account.username, 'store']]) expectStatus(await call('/api/accounts/login', {username, password, portal}), 403);
   assert.equal(await authenticated(unaffected.cookie), true);
   assert.equal((await env.DB.prepare('SELECT COUNT(*) AS n FROM staff_accounts WHERE tenant_id=?').bind(kitchen.tenantId).first()).n, 4);
-  expectStatus(await call('/api/platform/update', {id:kitchen.tenantId, active:true}, platform), 200);
+  expectStatus(await call('/api/platform/update', {id:kitchen.tenantId, settingsVersion:1, active:true}, platform), 200);
   assert.equal(await authenticated(kitchen.cookie), false);
   assert.equal(await authenticated(memberCookie), false);
   const restored = await loginOwner(kitchen.masterCode);
@@ -419,6 +459,49 @@ test('tenant suspension revokes all owner and member sessions while retaining da
   assert.ok(audit.events.some(event => event.action === '停用中央厨房'));
   assert.ok(!JSON.stringify(audit).includes(kitchen.masterCode));
   assert.ok(!JSON.stringify(audit).includes(password));
+});
+
+test('customer settings reject stale saves without changing organization, owner, credentials, or version',async()=>{
+  const kitchen=await kitchenFixture('客户设置版本'),initial=expectStatus(await call('/api/platform/kitchens',undefined,platform),200).data.kitchens.find(row=>row.id===kitchen.tenantId);
+  assert.equal(initial.settingsVersion,0);
+  const originalOwner=await env.DB.prepare('SELECT version FROM staff_accounts WHERE id=?').bind(kitchen.account.id).first();
+  const originalKey=await env.DB.prepare('SELECT * FROM account_keys WHERE account_id=?').bind(kitchen.account.id).first();
+  const stale={tenantId:kitchen.tenantId,settingsVersion:0,active:true,plan:initial.plan,expiresOn:initial.expires_on||'',ownerName:initial.owner_name,contact:initial.contact};
+  const saved=expectStatus(await call('/api/platform/update',{...stale,active:false,ownerName:'更新后的负责人'},platform),200);
+  assert.equal(saved.data.settingsVersion,1);
+  const before=await env.DB.prepare('SELECT o.*,a.name,a.contact,a.version AS account_version FROM organizations o JOIN staff_accounts a ON a.tenant_id=o.tenant_id AND a.role=\'admin\' AND a.account_role=\'owner\' WHERE o.tenant_id=?').bind(kitchen.tenantId).first();
+  const conflict=expectStatus(await call('/api/platform/update',{...stale,plan:'旧表单的新套餐'},platform),409);
+  assert.equal(conflict.data.code,'CUSTOMER_SETTINGS_CHANGED');
+  assert.deepEqual(await env.DB.prepare('SELECT o.*,a.name,a.contact,a.version AS account_version FROM organizations o JOIN staff_accounts a ON a.tenant_id=o.tenant_id AND a.role=\'admin\' AND a.account_role=\'owner\' WHERE o.tenant_id=?').bind(kitchen.tenantId).first(),before);
+  assert.equal(before.active,0);assert.equal(before.name,'更新后的负责人');assert.equal(before.account_version,originalOwner.version);
+  assert.deepEqual(await env.DB.prepare('SELECT * FROM account_keys WHERE account_id=?').bind(kitchen.account.id).first(),originalKey);
+  const current=expectStatus(await call('/api/platform/customer?tenant='+kitchen.tenantId,undefined,platform),200).data.customer;
+  assert.equal(current.settingsVersion,1);assert.equal(current.active,false);
+  for(const settingsVersion of [undefined,-1,'1',Number.MAX_SAFE_INTEGER])expectStatus(await call('/api/platform/update',{...stale,settingsVersion},platform),409);
+  const migration=await readFile(new URL('../../backend/migrations/0020_customer_settings_version.sql',import.meta.url),'utf8');
+  await env.DB.exec(migration.replace(/--[^\n]*/g,'').replace(/\s+/g,' '));
+  assert.equal((await env.DB.prepare('SELECT version FROM organization_settings_versions WHERE tenant_id=?').bind(kitchen.tenantId).first()).version,1);
+});
+
+test('concurrent customer settings saves use one independent version and one audit',async()=>{
+  const kitchen=await kitchenFixture('客户设置并发');
+  const replies=await Promise.all(['甲套餐','乙套餐'].map(plan=>call('/api/platform/update',{tenantId:kitchen.tenantId,settingsVersion:0,active:true,plan},platform)));
+  assert.deepEqual(replies.map(result=>result.status).sort(),[200,409]);
+  assert.equal((await env.DB.prepare('SELECT version FROM organization_settings_versions WHERE tenant_id=?').bind(kitchen.tenantId).first()).version,1);
+  assert.equal((await env.DB.prepare("SELECT COUNT(*) AS n FROM account_audit WHERE tenant_id=? AND action='更新客户配置'").bind(kitchen.tenantId).first()).n,1);
+});
+
+test('customer settings audit failure rolls back settings version, owner changes, and session revocation',async()=>{
+  const kitchen=await kitchenFixture('客户设置回滚');
+  const before=await env.DB.prepare('SELECT * FROM organizations WHERE tenant_id=?').bind(kitchen.tenantId).first(),ownerBefore=await env.DB.prepare('SELECT * FROM staff_accounts WHERE id=?').bind(kitchen.account.id).first();
+  await env.DB.exec("CREATE TRIGGER test_customer_settings_failure BEFORE INSERT ON account_audit WHEN NEW.action='停用中央厨房' BEGIN SELECT RAISE(ABORT,'injected settings audit failure'); END");
+  try{
+    expectStatus(await call('/api/platform/update',{tenantId:kitchen.tenantId,settingsVersion:0,active:false,ownerName:'不得保存',contact:'discard@example.test',plan:'不得保存'},platform),500);
+    assert.deepEqual(await env.DB.prepare('SELECT * FROM organizations WHERE tenant_id=?').bind(kitchen.tenantId).first(),before);
+    assert.deepEqual(await env.DB.prepare('SELECT * FROM staff_accounts WHERE id=?').bind(kitchen.account.id).first(),ownerBefore);
+    assert.equal(await env.DB.prepare('SELECT version FROM organization_settings_versions WHERE tenant_id=?').bind(kitchen.tenantId).first(),null);
+    assert.equal(await authenticated(kitchen.cookie),true);
+  }finally{await env.DB.exec('DROP TRIGGER test_customer_settings_failure');}
 });
 
 test('legacy encrypted store codes migrate into owner keys idempotently and revoke password-era sessions', async () => {

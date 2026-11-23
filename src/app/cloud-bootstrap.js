@@ -2,13 +2,14 @@ import {t, tx, ta, setI18nText, configureLanguage, languagePicker, translatedErr
 import {initSelectControls} from '../ui/ui-controls.js';
 import {hydrateMaterialSources} from '../shared/cloud-seed.js';
 import {setPortalIcon,portalBrandColor} from '../ui/portal-icon.js';
+import {businessClientHeaders} from '../shared/business-client.js';
 const app=document.getElementById('app'),query=new URLSearchParams(location.search);
 const requested=query.get('login')||query.get('portal');
 const portal=requested==='platform'?'platform':requested==='store'||query.get('view')==='client'?'store':'kitchen';
 configureLanguage({portal,multilingualEnabled:true});
 let tab=query.get('tab')==='admin'?'admin':'owner';
 const esc=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-async function request(path,body){const response=await fetch(path,{credentials:'same-origin',cache:'no-store',...(body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})});let data;try{data=await response.json();}catch{throw new Error('服务器响应未完整接收，请重试。');}if(!response.ok)throw new Error(data.error||'操作未完成。');return data;}
+async function request(path,body){const response=await fetch(path,{credentials:'same-origin',cache:'no-store',headers:businessClientHeaders(body===undefined?{}:{'Content-Type':'application/json'}),...(body===undefined?{}:{method:'POST',body:JSON.stringify(body)})});let data;try{data=await response.json();}catch{throw new Error('服务器响应未完整接收，请重试。');}if(!response.ok)throw new Error(data.error||'操作未完成。');return data;}
 initSelectControls();
 function shell(contents){
  const color=portalBrandColor(portal);

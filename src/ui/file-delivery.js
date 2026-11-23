@@ -53,13 +53,13 @@ export function createFileDelivery({modal,button,escape:esc,download=downloadFil
   let pending=null;
   const shareable=files=>{try{return typeof navigator.share==='function'&&typeof navigator.canShare==='function'&&navigator.canShare({files});}catch{return false;}};
   function show(current){
-    const {files,archive}=current;
-    modal(tx('纳品书已生成'),`<p>${tx('文件已准备好，可分享或下载。')}</p><div class="file-delivery-files">${files.map((file,index)=>`<div class="file-delivery-row"><p>${esc(file.name)} · ${Math.ceil(file.size/1024)} KB</p>${files.length>1?`<div>${button(tx('保存 PDF'),'file-delivery-download-one','ghost',`data-file-index="${index}"`)}${shareable([file])?button(tx('分享'),'file-delivery-share-one','ghost',`data-file-index="${index}"`):''}</div>`:''}</div>`).join('')}</div><p id="file-delivery-error" role="alert"></p>`,button(tx('关闭'),'close','secondary')+button(tx(archive?'下载全部（ZIP）':'保存 PDF'),'file-delivery-download','secondary')+(files.length===1&&shareable(files)?button(tx('分享文件'),'file-delivery-share','primary'):''));
+    const {files,archive,labels=[]}=current;
+    modal(tx('纳品书已生成'),`<p>${tx('文件已准备好，可分享或下载。')}</p><div class="file-delivery-files">${files.map((file,index)=>`<div class="file-delivery-row"><p>${labels[index]?`<strong>${tx(labels[index])}</strong><br>`:''}${esc(file.name)} · ${Math.ceil(file.size/1024)} KB</p>${files.length>1?`<div>${button(tx('保存 PDF'),'file-delivery-download-one','ghost',`data-file-index="${index}"`)}${shareable([file])?button(tx('分享'),'file-delivery-share-one','ghost',`data-file-index="${index}"`):''}</div>`:''}</div>`).join('')}</div><p id="file-delivery-error" role="alert"></p>`,button(tx('关闭'),'close','secondary')+button(tx(archive?'下载全部（ZIP）':'保存 PDF'),'file-delivery-download','secondary')+(files.length===1&&shareable(files)?button(tx('分享文件'),'file-delivery-share','primary'):''));
   }
-  function present(files,archive=null) {
+  function present(files,archive=null,labels=[]) {
     const mobile=globalThis.matchMedia?.('(pointer: coarse), (max-width: 760px)').matches||shareable(files);
     if(!mobile)return false;
-    pending={files,archive};show(pending);return true;
+    pending={files,archive,labels};show(pending);return true;
   }
   async function handleAction(action,el) {
     if(!['file-delivery-share','file-delivery-download','file-delivery-share-one','file-delivery-download-one'].includes(action))return false;

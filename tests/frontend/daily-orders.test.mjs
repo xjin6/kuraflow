@@ -57,3 +57,11 @@ test('daily viewing cannot combine historical exact and new integer policies',as
  const group=api.groups(model.state.orders).find(row=>row.store.id==='s1');assert.equal(group.roundingPolicyConflict,true);
  await assert.rejects(api.handleAction('daily-order-pdf',{dataset:{key:group.key}}),/原单取整规则不同/);assert.equal(exports.length,0);
 });
+
+test('daily viewing refuses different historical recipients even when their store ID matches',async t=>{
+ const {api,model,exports}=fixture(t,'admin');
+ model.state.orders[0].documentRecipient={version:1,store:{name:'Old shop',address:'Old address',contact:'',phone:''}};
+ model.state.orders[1].documentRecipient={version:1,store:{name:'New shop',address:'New address',contact:'',phone:''}};
+ const group=api.groups(model.state.orders).find(row=>row.store.id==='s1');assert.equal(group.recipientConflict,true);
+ await assert.rejects(api.handleAction('daily-order-pdf',{dataset:{key:group.key}}),/收货方资料不同/);assert.equal(exports.length,0);
+});

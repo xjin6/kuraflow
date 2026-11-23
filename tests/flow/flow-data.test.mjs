@@ -58,6 +58,15 @@ test('Flow summary uses saved historic prices, delivered orders and explicit unk
   assert.equal(demo.delivered.orderCount, 3);
 });
 
+test('Flow preserves monetary policy and only public historical recipient fields before summarizing',async()=>{
+  for(const [policy,expected] of [['jpy-document-half-up-v2',265.28],['jpy-document-half-up-v1',265.27],[undefined,265.27]]){
+    const snapshot=fixture();snapshot.state.orders=[{id:'decimal-order',storeId:'s1',deliveryDate:'2026-11-23',stage:'delivered',...(policy?{documentRoundingPolicy:policy}:{}),documentRecipient:{version:1,store:{name:'保存时门店',account:'secret-account'}},items:[{productId:'p1',unit:'KG',qty:2.5,price:106.11}]}];
+    const tools=withFixture(snapshot),summary=await tools.execute('flow_business_summary'),record=await tools.execute('flow_get_record',{kind:'order',id:'decimal-order'});
+    assert.equal(summary.delivered.knownAmount,expected);
+    assert.deepEqual(record.data.documentRecipient,{version:1,store:{name:'保存时门店'}});assert.doesNotMatch(JSON.stringify(record),/secret-account/);
+  }
+});
+
 test('Flow catalogue summary counts the complete catalogue with exact saved categories and explicit deleted scope', async () => {
   const snapshot = fixture();
   snapshot.state.products = Array.from({ length: 275 }, (_, index) => ({ id: `p-${index}`, name: `商品 ${index}`, unit: '袋', category: index < 200 ? '蔬菜' : '肉类' }));

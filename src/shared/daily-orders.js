@@ -1,11 +1,12 @@
 import {documentIssuerSignature} from './document-issuer.js';
-import {orderSettlement,roundAmount} from './settlement-data.js';
+import {documentRecipientSignature,publicDocumentRecipient} from './document-recipient.js';
+import {orderSettlement} from './settlement-data.js';
 import {matchesSearch} from './search-text.js';
-import {orderDocumentTemplate,orderDocumentRoundingPolicy} from './document-templates.js';
+import {orderDocumentTemplate,orderDocumentRoundingPolicy,sumOrderMoney} from './document-templates.js';
 
 const stages=['pending','packing','ready','delivering','delivered'];
 const sumQuantity=values=>Number(values.reduce((sum,n)=>sum+Number(n||0),0).toPrecision(15));
-const sumMoney=(rows,key)=>rows.some(row=>row[key]===null)?null:roundAmount(rows.reduce((sum,row)=>sum+row[key],0));
+const sumMoney=(rows,key,order)=>rows.some(row=>row[key]===null)?null:sumOrderMoney(order,rows.map(row=>row[key]));
 const quantityKey=line=>JSON.stringify([line.productId,line.name,line.spec,line.unit,line.category]);
 const priceKey=line=>JSON.stringify([line.price,line.taxBasis,line.taxRate,line.perBase]);
 const knownDate=value=>{
@@ -46,6 +47,8 @@ export function dailyOrderSummary(model,orders,issuer={}) {
     .sort(compareOrdersFIFO);
   const issuerSignatures=new Set(unique.map(order=>documentIssuerSignature(order.documentIssuer)));
   const issuerConflict=issuerSignatures.size>1,savedIssuer=issuerConflict?null:unique[0].documentIssuer??null;
+  const recipientSignatures=new Set(unique.map(order=>documentRecipientSignature(order.documentRecipient)));
+  const recipientConflict=recipientSignatures.size>1,savedRecipient=recipientConflict?null:publicDocumentRecipient(unique[0].documentRecipient);
   const roundingPolicies=new Set(unique.map(orderDocumentRoundingPolicy)),roundingPolicyConflict=roundingPolicies.size>1;
   const documentTemplate=unique.some(order=>orderDocumentTemplate(order)==='beverage-split')?'beverage-split':'general';
   const documentNote=unique.filter(order=>String(order.documentNote||'').trim()).map(order=>order.id+'：'+order.documentNote).join('\n');
@@ -59,7 +62,7 @@ export function dailyOrderSummary(model,orders,issuer={}) {
   const lines=[];
   for(const sources of priceGroups.values()){
     const first=sources[0],qty=sumQuantity(sources.map(line=>line.qty));
-    const totals=Object.fromEntries(['total','net','tax','gross'].map(field=>[field,sumMoney(sources,field)]));
+    const totals=Object.fromEntries(['total','net','tax','gross'].map(field=>[field,sumMoney(sources,field,unique[0])]));
     const recalculated=orderSettlement(model,{...unique[0],items:[{...first,productName:first.name,qty}]}).lines[0];
     // Keep original rows when combining would change even one cent of the
     // saved per-order arithmetic. No averaging or re-taxing historical prices.
@@ -72,8 +75,8 @@ export function dailyOrderSummary(model,orders,issuer={}) {
     const first=sources[0],rates=new Map();
     for(const line of sources){const k=priceKey(line);if(!rates.has(k))rates.set(k,[]);rates.get(k).push(line);}
     return {...first,qty:sumQuantity(sources.map(line=>line.qty)),packedQty:sumQuantity(sources.map(line=>Math.min(line.qty,line.packedQty))),
-      total:sumMoney(sources,'total'),knownAmount:roundAmount(sources.reduce((sum,line)=>sum+(line.total??0),0)),
-      prices:[...rates.values()].map(rows=>({...rows[0],qty:sumQuantity(rows.map(line=>line.qty)),total:sumMoney(rows,'total'),sourceOrderIds:rows.map(line=>line.sourceOrderId)})),
+      total:sumMoney(sources,'total',unique[0]),knownAmount:sumOrderMoney(unique[0],sources.map(line=>line.total??0)),
+      prices:[...rates.values()].map(rows=>({...rows[0],qty:sumQuantity(rows.map(line=>line.qty)),total:sumMoney(rows,'total',unique[0]),sourceOrderIds:rows.map(line=>line.sourceOrderId)})),
       sourceOrderIds:[...new Set(sources.map(line=>line.sourceOrderId))]};
   });
   const productOrder=new Map([...summaryGroups.keys()].map((key,index)=>[key,index]));
@@ -81,18 +84,18 @@ export function dailyOrderSummary(model,orders,issuer={}) {
   const day=deliveryDay(unique[0]),taxUnknown=records.reduce((n,r)=>n+r.taxUnknown,0);
   const allDelivered=unique.every(order=>order.stage==='delivered');
   const taxGroups=[...new Set(records.flatMap(record=>record.taxGroups.map(row=>row.rate)))].sort((a,b)=>a-b).map(rate=>({rate,
-    net:roundAmount(records.reduce((sum,record)=>sum+(record.taxGroups.find(row=>row.rate===rate)?.net||0),0)),
-    tax:roundAmount(records.reduce((sum,record)=>sum+(record.taxGroups.find(row=>row.rate===rate)?.tax||0),0))}));
-  return {key,id:'daily:'+unique[0].storeId+':'+(day||unique[0].id),day,store:{...records[0].store},issuer:{...issuer},issuerConflict,roundingPolicyConflict,
+    net:sumOrderMoney(unique[0],records.map(record=>record.taxGroups.find(row=>row.rate===rate)?.net||0)),
+    tax:sumOrderMoney(unique[0],records.map(record=>record.taxGroups.find(row=>row.rate===rate)?.tax||0))}));
+  return {key,id:'daily:'+unique[0].storeId+':'+(day||unique[0].id),day,store:{...records[0].store},issuer:{...issuer},issuerConflict,recipientConflict,roundingPolicyConflict,
     order:{id:'daily:'+unique[0].storeId+':'+day,storeId:unique[0].storeId,deliveryDate:day,stage:allDelivered?'delivered':'pending',isDemo:Boolean(unique[0].isDemo),note:unique.filter(order=>order.note).map(order=>order.id+'：'+order.note).join('；'),
-      entrySource:{documentTemplate},documentRoundingPolicy:orderDocumentRoundingPolicy(unique[0]),documentNote,...(savedIssuer?{documentIssuer:structuredClone(savedIssuer)}:{})},
+      entrySource:{documentTemplate},documentRoundingPolicy:orderDocumentRoundingPolicy(unique[0]),documentNote,...(savedIssuer?{documentIssuer:structuredClone(savedIssuer)}:{}),...(savedRecipient?{documentRecipient:savedRecipient}:{})},
     aggregation:{kind:'store-day',day,orderIds:unique.map(order=>order.id),count:unique.length},orders:unique,records,
     lines:lines.map((line,index)=>({...line,index:index+1})),summaryLines,productCount:new Set(rawLines.map(line=>line.productId)).size,
     statuses:stages.map(stage=>({stage,count:unique.filter(order=>order.stage===stage).length})).filter(row=>row.count),
     unpriced:records.reduce((n,r)=>n+r.unpriced,0),taxUnknown,
-    amount:roundAmount(records.reduce((sum,r)=>sum+r.amount,0)),net:sumMoney(records,'net'),tax:sumMoney(records,'tax'),gross:sumMoney(records,'gross'),
-    shipping:sumMoney(records,'shipping'),shippingTax:sumMoney(records,'shippingTax'),
-    knownShipping:roundAmount(records.reduce((sum,r)=>sum+(r.shipping??0),0)),taxGroups};
+    amount:sumOrderMoney(unique[0],records.map(r=>r.amount)),net:sumMoney(records,'net',unique[0]),tax:sumMoney(records,'tax',unique[0]),gross:sumMoney(records,'gross',unique[0]),
+    shipping:sumMoney(records,'shipping',unique[0]),shippingTax:sumMoney(records,'shippingTax',unique[0]),
+    knownShipping:sumOrderMoney(unique[0],records.map(r=>r.shipping??0)),taxGroups};
 }
 
 export function groupDailyOrders(model,orders,issuer={}) {

@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {KitchenModel,DEMO_DATE} from '../../src/shared/data.js';
-import {orderSettlement,documentPayable} from '../../src/shared/settlement-data.js';
-import {documentRecords,CURRENT_DOCUMENT_ROUNDING_POLICY,orderDocumentRoundingPolicy} from '../../src/shared/document-templates.js';
+import {orderSettlement,documentPayable,dailyDocumentTotals} from '../../src/shared/settlement-data.js';
+import {documentRecords,CURRENT_DOCUMENT_ROUNDING_POLICY,PREVIOUS_DOCUMENT_ROUNDING_POLICY,orderDocumentRoundingPolicy} from '../../src/shared/document-templates.js';
+import {dailyOrderSummary} from '../../src/shared/daily-orders.js';
+import {savedAmount,businessAnalytics} from '../../src/shared/overview-data.js';
 
 function fixture(){
   const model=Object.create(KitchenModel.prototype);
@@ -101,4 +103,70 @@ test('legacy beverage split retains decimals and local new orders receive an exp
  const m=fixture(),old=orderSettlement(m,{id:'legacy-split',storeId:'s1',stage:'delivered',items:[{productId:'a',category:'饮品',qty:1,price:100.5,taxBasis:'exclusive',taxRate:0},{productId:'b',category:'冷冻品',qty:1,price:100.5,taxBasis:'exclusive',taxRate:0}]});
  const entries=documentRecords(old,'beverage-split');assert.equal(entries.length,2);assert.ok(entries.every(e=>orderDocumentRoundingPolicy(e.record.order)==='legacy-exact-v1'));assert.ok(entries.every(e=>documentPayable(e.record).payableAmount===100.5));
  const saved=m.submitOrder('s1',{p1:1},DEMO_DATE,'',{p1:'KG'});assert.equal(saved.documentRoundingPolicy,CURRENT_DOCUMENT_ROUNDING_POLICY);
+});
+
+test('new decimal orders correct the midpoint without changing unmarked or v1 historical notes',()=>{
+  const m=fixture();m.state.prices.s1.p1=106.11;
+  const fresh=m.submitOrder('s1',{p1:2.5},DEMO_DATE,'',{p1:'KG'});
+  assert.equal(fresh.documentRoundingPolicy,'jpy-document-half-up-v2');
+  const saved=structuredClone(fresh),record=orderSettlement(m,fresh);
+  assert.equal(record.net,265.28);assert.equal(record.tax,21.22);assert.equal(record.gross,286.5);
+  assert.equal(documentPayable(record).payableAmount,287);
+  assert.equal(m.orderSubtotal(fresh),265.28);assert.equal(m.orderTax(fresh),21.22);
+  assert.equal(savedAmount(fresh).amount,265.28);
+  for(const policy of [undefined,PREVIOUS_DOCUMENT_ROUNDING_POLICY,'unrecognized-policy']){
+    const old={...fresh,...(policy?{documentRoundingPolicy:policy}:{})};if(!policy)delete old.documentRoundingPolicy;
+    const before=structuredClone(old),historical=orderSettlement(m,old);
+    assert.equal(historical.net,265.27);assert.equal(historical.tax,21.22);assert.equal(historical.gross,286.49);
+    assert.equal(m.orderSubtotal(old),265.27);assert.equal(m.orderTax(old),21.22);
+    assert.equal(savedAmount(old).amount,265.27);
+    assert.equal(documentPayable(historical).payableAmount,policy===PREVIOUS_DOCUMENT_ROUNDING_POLICY?286:286.49);
+    assert.deepEqual(old,before);
+  }
+  assert.deepEqual(fresh,saved);
+});
+
+test('overview product and store totals retain each saved order monetary policy',()=>{
+  const m=fixture();m.state.orders=[{id:'decimal-overview',storeId:'s1',deliveryDate:'2026-11-23',stage:'delivered',documentRoundingPolicy:CURRENT_DOCUMENT_ROUNDING_POLICY,items:[{productId:'p1',unit:'KG',qty:2.5,price:106.11,taxBasis:'exclusive',taxRate:.08}]}];
+  const report=businessAnalytics(m,{start:'2026-11-23',end:'2026-11-23',previousStart:'2026-11-22',previousEnd:'2026-11-22',days:1});
+  assert.equal(report.current.amount,265.28);assert.equal(report.products[0].amount,265.28);assert.equal(report.stores[0].amount,265.28);
+});
+
+test('decimal partial shipments, split notes and mixed policy monthly totals follow exported documents',()=>{
+  const m=fixture(),make=(id,policy=CURRENT_DOCUMENT_ROUNDING_POLICY)=>({id,storeId:'s1',deliveryDate:'2026-12-02',stage:'delivered',documentRoundingPolicy:policy,items:[{productId:'p1',qty:3.5,shortageQty:1,unit:'KG',price:106.11,taxBasis:'exclusive',taxRate:.08,category:'饮品'}]});
+  const first=make('new'),old=make('old',PREVIOUS_DOCUMENT_ROUNDING_POLICY);
+  assert.equal(orderSettlement(m,first).lines[0].qty,2.5);
+  const conflict=dailyOrderSummary(m,[first,old]);assert.equal(conflict.roundingPolicyConflict,true);
+  assert.equal(documentPayable(conflict).payableAmount,null);
+  assert.equal(dailyDocumentTotals([first,old].map(order=>orderSettlement(m,order))).payableAmount,573);
+  const split=make('split');split.documentTemplate='beverage-split';split.items.push({...split.items[0],productId:'p2',category:'常温品'});
+  const record=orderSettlement(m,split),notes=documentRecords(record,'beverage-split');
+  assert.deepEqual(notes.map(note=>documentPayable(note.record).payableAmount),[287,287]);
+  assert.equal(dailyDocumentTotals([record]).payableAmount,574);
+});
+
+test('new order recipient snapshots survive store edits and deletion without exposing account fields',()=>{
+  const m=fixture();Object.assign(m.state.stores[0],{address:'原地址',contact:'原联系人',phone:'000-0000-0000',account:'private-account',accessCode:'private-code'});
+  const order=m.submitOrder('s1',{p1:1},DEMO_DATE,'',{p1:'KG'}),before=structuredClone(order);
+  assert.deepEqual(order.documentRecipient,{version:1,store:{name:'测试门店',address:'原地址',contact:'原联系人',phone:'000-0000-0000'}});
+  m.updateStore('s1',{name:'新门店名称',address:'新地址',contact:'新联系人'});
+  m.deleteStore('s1');
+  const record=orderSettlement(m,order);assert.equal(record.store.name,'测试门店');assert.equal(record.store.address,'原地址');assert.equal(record.store.contact,'原联系人');assert.equal(record.store.id,'s1');
+  assert.doesNotMatch(JSON.stringify(order.documentRecipient),/private-/);assert.deepEqual(order,before);
+  const legacy={...order};delete legacy.documentRecipient;const old=structuredClone(legacy);
+  assert.equal(orderSettlement(m,legacy).store.name,'新门店名称');assert.deepEqual(legacy,old);assert.equal(legacy.documentRecipient,undefined);
+});
+
+test('daily recipient conflicts use individual notes for monthly totals including missing historical snapshots',()=>{
+  const m=fixture();m.state.prices.s1.p1=100.49;m.state.quoteMeta.s1.p1={taxBasis:'exclusive',taxRate:0};
+  const a=m.submitOrder('s1',{p1:1},DEMO_DATE,'',{p1:'KG'});m.updateStore('s1',{name:'新门店名称'});
+  const b=m.submitOrder('s1',{p1:1},DEMO_DATE,'',{p1:'KG'});
+  const group=dailyOrderSummary(m,[a,b]);assert.equal(group.recipientConflict,true);assert.equal(group.order.documentRecipient,undefined);assert.equal(documentPayable(group).payableAmount,null);
+  assert.equal(dailyDocumentTotals([a,b].map(order=>orderSettlement(m,order))).payableAmount,200);
+  const copy={...a,id:'copy',documentRecipient:structuredClone(a.documentRecipient)};
+  const compatible=dailyOrderSummary(m,[a,copy]);assert.equal(compatible.recipientConflict,false);assert.equal(compatible.store.name,'测试门店');assert.equal(documentPayable(compatible).payableAmount,201);
+  compatible.order.documentRecipient.store.name='只改视图';assert.equal(a.documentRecipient.store.name,'测试门店');
+  const unknown={...a,id:'unknown'};delete unknown.documentRecipient;
+  assert.equal(dailyOrderSummary(m,[a,unknown]).recipientConflict,true);
+  assert.equal(dailyOrderSummary(m,[unknown,{...unknown,id:'unknown-2'}]).recipientConflict,false);
 });

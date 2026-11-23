@@ -2464,5 +2464,14 @@ export default {
   "去核对": "Kiểm tra",
   "含税商品金额": "Tổng tiền hàng có thuế",
   "部分商品税率待确认": "Thuế suất của một số mặt hàng chưa được xác nhận",
-  "关闭订货单": "Đóng phiếu đặt hàng"
+  "关闭订货单": "Đóng phiếu đặt hàng",
+  "核对上次提交": "Kiểm tra lần gửi trước",
+  "上次订货结果待确认，请先核对；不会重复下单。": "Kết quả đặt hàng trước chưa được xác nhận. Vui lòng kiểm tra trước; đơn hàng sẽ không bị tạo trùng.",
+  "无法保存提交状态，请允许本站存储后重试。": "Không thể lưu trạng thái gửi. Hãy cho phép trang web lưu trữ rồi thử lại.",
+  "订货结果已确认。": "Đã xác nhận kết quả đặt hàng.",
+  "客户资料已更新，请重新打开设置后再保存。": "Thông tin khách hàng đã thay đổi. Hãy mở lại phần cài đặt trước khi lưu.",
+  "此创建请求的资料已变更，请核对已创建的管理员。": "Thông tin trong yêu cầu tạo này đã thay đổi. Hãy kiểm tra quản trị viên đã được tạo.",
+  "收货方资料不同，请逐笔查看纳品书。": "Thông tin bên nhận khác nhau. Hãy xem phiếu giao hàng của từng đơn riêng.",
+  "{0} 条汇总": "{0} bản tổng hợp",
+  "页面已更新，请刷新后继续；提交结果不明时，请先核对最近订单。": "Trang đã được cập nhật. Hãy tải lại trước khi tiếp tục; nếu chưa rõ kết quả gửi, hãy kiểm tra các đơn hàng gần đây trước."
 };

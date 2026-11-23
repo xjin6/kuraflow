@@ -6,8 +6,10 @@ import vm from 'node:vm';
 import {JSDOM} from 'jsdom';
 import {installPackingSwipe} from '../../src/ui/packing-swipe.js';
 
-const source=await readFile(new URL('../../src/app/app.js',import.meta.url),'utf8');
-const refreshCode=source.slice(source.indexOf('if (isCloud) {\n  let expired'));
+const source=(await readFile(new URL('../../src/app/app.js',import.meta.url),'utf8')).replace(/\r\n?/g,'\n');
+const refreshStart=source.indexOf('if (isCloud) {\n  let expired');
+assert.ok(refreshStart>=0,'Cloud refresh block must be loaded by this fixture.');
+const refreshCode=source.slice(refreshStart);
 function fixture(t,refresh) {
   const dom=new JSDOM('<div id="app"><input id="business-draft" value="未提交资料"></div><div id="overlay-root"></div><textarea id="flow-message">正在输入下一条消息</textarea>',{pretendToBeVisual:true,url:'http://localhost:8787'});
   const {window}=dom,document=window.document,ui={page:'stores',orderId:null};let renders=0;

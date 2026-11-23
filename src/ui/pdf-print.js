@@ -1,14 +1,15 @@
 import {t, translatedError} from '../i18n/index.js';
+import {safePDFFilename} from './pdf-file.js';
 const loadPDFRenderer=()=>{const url='/public/vendor/pdfjs/pdf.mjs';return import(url);};
 
 // The click opens a window before asynchronous preparation consumes activation.
 // This view renders the very same completed PDFs used for viewing and sharing.
-export function openPDFPrintWindow({loadRenderer=loadPDFRenderer,timeoutMs=45000}={}) {
+export function openPDFPrintWindow({loadRenderer=loadPDFRenderer,timeoutMs=45000,filename}={}) {
   const popup=window.open('about:blank','_blank');
   if(!popup)throw new Error(t('打印窗口被拦截，请允许本站弹出窗口后重试。'));
   popup.opener=null;
   const doc=popup.document;
-  doc.title=t('打印纳品书');doc.documentElement.lang=document.documentElement.lang||'zh-CN';
+  doc.title=filename?safePDFFilename(filename).replace(/\.pdf$/i,''):t('打印纳品书');doc.documentElement.lang=document.documentElement.lang||'zh-CN';
   const style=doc.createElement('style');
   style.textContent=`*{box-sizing:border-box}body{margin:0;background:#f4f5f6;color:#25313a;font:14px/1.5 system-ui,sans-serif}header{position:sticky;top:0;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;background:white;border-bottom:1px solid #e1e5e9}header span{flex:1;min-width:0}header div{display:flex;gap:8px;flex-shrink:0}button{font:inherit;min-height:40px;padding:8px 14px;border:1px solid #ced5dc;border-radius:6px;background:white;color:inherit;cursor:pointer}button:disabled{opacity:.5;cursor:default}main{padding:16px}.page{width:297mm;height:210mm;max-width:100%;margin:0 auto 16px;background:white}.page img{display:block;width:100%;height:100%;object-fit:contain}@media screen and (max-width:1123px){.page{height:auto;aspect-ratio:297/210}}@page{size:A4 landscape;margin:0}@media print{body{background:white}header{display:none}main{padding:0}.page{width:297mm;height:210mm;max-width:none;margin:0;break-after:page;page-break-after:always}.page:last-child{break-after:auto;page-break-after:auto}}`;
   doc.head.append(style);

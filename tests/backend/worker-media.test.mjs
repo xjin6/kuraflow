@@ -3,6 +3,7 @@ import { test, before, after } from 'node:test';
 import { readFile, readdir } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
+import {businessClientHeaders} from '../../src/shared/business-client.js';
 import worker from '../../backend/worker.js';
 import {ensureMaster} from '../../backend/accounts.js';
 import { KitchenModel } from '../../src/shared/data.js';
@@ -33,7 +34,7 @@ before(async () => {
 });
 after(async()=>runtime?.dispose());
 async function request(path, body, session = token, type = 'application/json') {
-  return worker.fetch(new Request(origin+path,{method:body===undefined?'GET':'POST',headers:{Origin:origin,Cookie:'__Host-kuraflow_account='+session,'Content-Type':type},body:body===undefined?undefined:type==='application/json'?JSON.stringify(body):body}),env,{});
+  return worker.fetch(new Request(origin+path,{method:body===undefined?'GET':'POST',headers:businessClientHeaders({Origin:origin,Cookie:'__Host-kuraflow_account='+session,'Content-Type':type}),body:body===undefined?undefined:type==='application/json'?JSON.stringify(body):body}),env,{});
 }
 const edit = image => ({type:'updateStore',args:['store-a',{image}],idempotencyKey:crypto.randomUUID()});
 

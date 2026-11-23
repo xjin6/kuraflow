@@ -8,6 +8,7 @@ import {hashToken} from '../../backend/auth.js';
 import {createStaff,ensureMaster} from '../../backend/accounts.js';
 import nodeCrypto from 'node:crypto';
 import {syncBuiltinESMExports} from 'node:module';
+import {businessClientHeaders} from '../../src/shared/business-client.js';
 
 let runtime,db;
 const origin='https://command-races.example.test';
@@ -48,7 +49,7 @@ test('normal business commands cannot commit after logout, disable, credential v
       if(race==='organization')await db.prepare('UPDATE organizations SET active=0 WHERE tenant_id=?').bind(f.tenantId).run();
     });
     const command={type:'addManualTask',args:[{title:'不得在撤销后保存',note:'',dueDate:'2026-12-01'}],idempotencyKey:crypto.randomUUID()};
-    const request=new Request(origin+'/api/commands',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json',Cookie:'__Host-kuraflow_account='+f.token},body:JSON.stringify(command)});
+    const request=new Request(origin+'/api/commands',{method:'POST',headers:businessClientHeaders({Origin:origin,'Content-Type':'application/json',Cookie:'__Host-kuraflow_account='+f.token}),body:JSON.stringify(command)});
     const response=await worker.fetch(request,{DB:proxy,PUBLIC_ORIGIN:origin,LOCAL_TEST:'0'},{}),body=await response.json();
     assert.equal(fired(),true,race+': '+JSON.stringify(body));assert.equal(response.status,409,race+': '+JSON.stringify(body));assert.deepEqual(await loadState(db,f.tenantId),before,race);
     assert.equal((await db.prepare('SELECT count(*) AS n FROM command_idempotency WHERE tenant_id=?').bind(f.tenantId).first()).n,0);
@@ -57,12 +58,12 @@ test('normal business commands cannot commit after logout, disable, credential v
 test('a legacy empty expiry remains equivalent to no expiry for guarded commands',async()=>{
   const f=await fixture();await db.prepare("UPDATE organizations SET expires_on='' WHERE tenant_id=?").bind(f.tenantId).run();
   const command={type:'addManualTask',args:[{title:'无期限客户的正常待办',note:'',dueDate:'2026-12-01'}],idempotencyKey:crypto.randomUUID()};
-  const response=await worker.fetch(new Request(origin+'/api/commands',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json',Cookie:'__Host-kuraflow_account='+f.token},body:JSON.stringify(command)}),{DB:db,PUBLIC_ORIGIN:origin,LOCAL_TEST:'0'},{});
+  const response=await worker.fetch(new Request(origin+'/api/commands',{method:'POST',headers:businessClientHeaders({Origin:origin,'Content-Type':'application/json',Cookie:'__Host-kuraflow_account='+f.token}),body:JSON.stringify(command)}),{DB:db,PUBLIC_ORIGIN:origin,LOCAL_TEST:'0'},{});
   assert.equal(response.status,200,JSON.stringify(await response.json()));assert.equal((await loadState(db,f.tenantId)).state.manualTasks.length,1);
 });
 
 const testPassword='Session race test password 2026!';
-const requestFor=(route,body,token)=>new Request(origin+route,{method:'POST',headers:{Origin:origin,'Content-Type':'application/json',Cookie:'__Host-kuraflow_account='+token},body:JSON.stringify(body)});
+const requestFor=(route,body,token)=>new Request(origin+route,{method:'POST',headers:businessClientHeaders({Origin:origin,'Content-Type':'application/json',Cookie:'__Host-kuraflow_account='+token}),body:JSON.stringify(body)});
 const testEnv=DB=>({DB,PUBLIC_ORIGIN:origin,LOCAL_TEST:'0',STORE_CODE_KEY:'7'.repeat(64)});
 async function ownerFixture(){const f=await fixture();await db.prepare("UPDATE staff_accounts SET account_role='owner' WHERE id=?").bind(f.accountId).run();f.actor={userId:f.accountId,role:'admin',accountRole:'owner',tenantId:f.tenantId,storeId:null,version:0,displayName:'负责人'};return f;}
 async function memberFor(f){return (await createStaff(db,f.actor,{requestId:crypto.randomUUID(),username:'member-'+crypto.randomUUID().slice(0,8),name:'成员',password:testPassword})).account;}
@@ -80,6 +81,16 @@ test('logout during password hashing cannot create an administrator or change a 
   await db.prepare('INSERT INTO account_sessions(hash,account_id,expires,version) VALUES(?,?,?,0)').bind(hash,member.id,Math.floor(Date.now()/1000)+3600).run();const before=await db.prepare('SELECT * FROM staff_accounts WHERE id=?').bind(member.id).first();
   const changed=await whilePasswordRuns(()=>db.prepare('DELETE FROM account_sessions WHERE hash=?').bind(hash).run(),()=>worker.fetch(requestFor('/api/accounts/profile',{username:member.username+'-new',oldPassword:testPassword,password:testPassword+' changed'},token),testEnv(db),{}));
   assert.equal(changed.status,409,JSON.stringify(await changed.json()));assert.deepEqual(await db.prepare('SELECT * FROM staff_accounts WHERE id=?').bind(member.id).first(),before);
+});
+
+test('administrator creation replay rechecks logout and target edits after verifying the saved password',async()=>{
+  for(const race of ['logout','target-edit']){
+    const f=await ownerFixture(),member=await memberFor(f),body={requestId:member.id,username:member.username,name:'成员',password:testPassword};
+    const effect=race==='logout'?()=>db.prepare('DELETE FROM account_sessions WHERE hash=?').bind(f.hash).run():()=>db.prepare("UPDATE staff_accounts SET name='并发修改姓名',version=version+1 WHERE id=?").bind(member.id).run();
+    const result=await whilePasswordRuns(effect,()=>worker.fetch(requestFor('/api/team/create',body,f.token),testEnv(db),{}));
+    assert.equal(result.status,409,JSON.stringify(await result.json()));
+    assert.equal((await db.prepare("SELECT COUNT(*) AS n FROM account_audit WHERE action='添加管理员' AND target_id=?").bind(member.id).first()).n,1);
+  }
 });
 test('logout racing administrator edit/delete or store master-code rotation aborts all target changes',async()=>{
   for(const action of ['edit','delete','rotate']){
@@ -100,7 +111,7 @@ test('platform configuration, provisioning and password reset retain their sessi
   for(const action of ['configure','provision','password']){
     const f=await ownerFixture(),platform=await platformSession(),member=await memberFor(f),newTenant=crypto.randomUUID();
     const route=action==='configure'?'/api/platform/update':action==='provision'?'/api/platform/create':'/api/platform/staff/password';
-    const body=action==='configure'?{tenantId:f.tenantId,plan:'不得保存',active:false}:action==='provision'?{requestId:newTenant,name:'不得开通',ownerName:'负责人',contact:''}:{tenantId:f.tenantId,storeId:null,accountId:member.id,version:0,password:testPassword+' reset'};
+    const body=action==='configure'?{tenantId:f.tenantId,settingsVersion:0,plan:'不得保存',active:false}:action==='provision'?{requestId:newTenant,name:'不得开通',ownerName:'负责人',contact:''}:{tenantId:f.tenantId,storeId:null,accountId:member.id,version:0,password:testPassword+' reset'};
     const {proxy,fired}=beforeBusinessCommit(()=>db.prepare('DELETE FROM account_sessions WHERE hash=?').bind(platform.hash).run(),sql=>sql.startsWith('UPDATE organizations SET')||sql.startsWith('INSERT INTO tenants(')||sql.startsWith('UPDATE staff_accounts SET password_hash='));
     const before=await db.prepare('SELECT * FROM organizations WHERE tenant_id=?').bind(f.tenantId).first(),account=await db.prepare('SELECT * FROM staff_accounts WHERE id=?').bind(member.id).first();
     const response=await worker.fetch(requestFor(route,body,platform.token),testEnv(proxy),{});assert.equal(fired(),true);assert.equal(response.status,409,action+': '+JSON.stringify(await response.json()));assert.deepEqual(await db.prepare('SELECT * FROM organizations WHERE tenant_id=?').bind(f.tenantId).first(),before);assert.deepEqual(await db.prepare('SELECT * FROM staff_accounts WHERE id=?').bind(member.id).first(),account);assert.equal(await db.prepare('SELECT id FROM tenants WHERE id=?').bind(newTenant).first(),null);

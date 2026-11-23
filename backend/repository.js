@@ -1,5 +1,6 @@
 import {getDocumentProfile} from './document-profile.js';
 import {publicDocumentIssuer} from '../src/shared/document-issuer.js';
+import {publicDocumentRecipient,recipientFromStore} from '../src/shared/document-recipient.js';
 import { KitchenModel, SALE_UNIT_OPTIONS } from '../src/shared/data.js';
 import { resolveJapanAddress } from '../src/shared/japan-addresses.js';
 import { deriveNotificationEvents } from '../src/shared/notification-domain.js';
@@ -146,6 +147,7 @@ function safeQuote(quote = {}) {
 function safeOrder(order) {
   const result = select(order, ['id', 'storeId', 'storeName', 'date', 'deliveryDate', 'submittedAt', 'stage', 'isDemo', 'origin', 'note', 'departedAt', 'deliveredAt', 'receivedBy', 'documentNote', 'documentIssuer', 'issue', 'issueReportedAt', 'issueResolvedAt', 'shipping', 'shippingTax','editVersion','updatedAt','cancelledAt']);
   if(order.documentIssuer?.issuer)result.documentIssuer={version:order.documentIssuer.version??0,issuer:publicDocumentIssuer(order.documentIssuer.issuer)};else delete result.documentIssuer;
+  const recipient=publicDocumentRecipient(order.documentRecipient);if(recipient)result.documentRecipient=recipient;
   result.documentTemplate=isDocumentTemplate(order.documentTemplate)?order.documentTemplate:isDocumentTemplate(order.entrySource?.documentTemplate)?order.entrySource.documentTemplate:'general';
   result.documentRoundingPolicy=orderDocumentRoundingPolicy(order);
   result.items = (order.items || []).map(item => select(item, ['productId', 'productName', 'spec', 'category', 'qty', 'price', 'packedQty', 'packingConfirmed', 'packingVersion', 'shortageExcluded', 'shortageQty', 'unit', 'baseQty', 'perBase', 'taxBasis', 'taxRate', 'quoteKind']));
@@ -547,6 +549,7 @@ function applyCommand(model, principal, command) {
     // This marker is assigned only on creation; client payloads and ordinary
     // re-exports cannot upgrade historical records to a new rounding policy.
     order.documentRoundingPolicy = CURRENT_DOCUMENT_ROUNDING_POLICY;
+    order.documentRecipient = recipientFromStore(model.getStore(order.storeId));
     order.date = tokyoToday();
     order.origin = command.type==='createDispatchOrder'?'assisted_entry':'cloud';
     order.isDemo = false;

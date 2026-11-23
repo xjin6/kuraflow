@@ -1,4 +1,5 @@
 import {matchesSearch} from '../../shared/search-text.js';
+import {decimalProduct} from '../../shared/decimal-money.js';
 import {mp, mj, me, t, tx, ta, setI18nText, getLocale} from "../../i18n/index.js";
 import { company, materialSummary, materialCosts, procurementAttachment } from '../../shared/business-data.js';
 import { SALE_UNIT_OPTIONS } from '../../shared/data.js';
@@ -11,7 +12,7 @@ export function createBusinessUI(ctx) {
   const taxLabel = quote => quote.taxBasis === 'exclusive' ? tx('未税') + (quote.taxRate !== null ? ' · ' + quote.taxRate * 100 + '%' : '') : quote.taxBasis === 'inclusive' ? tx('含税') : tx('税率待确认');
   const stockText = (p) => { const unit = ui.role === 'admin' ? p.unit : model.getCartUnit(p.id); const n = ui.role === 'admin' ? model.getStock(p.id) : model.getUnitOrderableStock(activeStore().id,p.id,unit); return n === null ? (model.isStockUnlimited(p.id)?t('无限'):t('待确认')) : stockQuantityText(n, unit); };
   const quote = (p, storeId = activeStore().id) => { const q = ui.role === 'client' ? model.getUnitQuote(storeId,p.id,model.getCartUnit(p.id)) : model.getQuote(storeId,p.id); return { ...q, kind: q.kind === 'manual' ? '管理员设置' : q.kind === 'reference' ? '销售报价参考' : q.kind === 'unquoted' ? '尚待报价' : q.kind }; };
-  const amount = (p, qty, storeId = activeStore().id) => quote(p, storeId).price === null ? t('待报价') : money(Math.round(qty * quote(p, storeId).price * 100) / 100);
+  const amount = (p, qty, storeId = activeStore().id) => quote(p, storeId).price === null ? t('待报价') : money(decimalProduct([qty,quote(p,storeId).price]));
   const catalogueProducts = () => ui.role === 'client' ? model.getOrderableProducts(activeStore().id) : model.getProducts();
   const filtered = () => catalogueProducts().filter(p => ((ui.role === 'client' && String(ui.query || '').trim()) || ui.category === '全部商品' || p.category === ui.category) && matchesSearch(ui.query,p.name,p.spec,p.sku));
   const chips = () => `<div class="category-chips">${['全部商品', ...catalogueProducts().map(p => p.category).filter((c, i, arr) => arr.indexOf(c) === i)].map(c => `<button class="chip ${ui.category === c ? 'active' : ''}" data-action="category" data-category="${esc(c)}">${tx(c)}</button>`).join('')}</div>`;
@@ -130,7 +131,7 @@ export function createBusinessUI(ctx) {
     if (!list.length) return emptyState(tx("没有匹配的商品"), tx("请换一个关键词或分类。"), 'search');
     const groups = [...new Set(list.map(p => p.category))];
     return `<section class="section-card quick-order-table"><table><colgroup><col class="quick-col-number"><col class="quick-col-product"><col class="quick-col-unit"><col class="quick-col-price"><col class="quick-col-quantity"><col class="quick-col-amount"></colgroup><thead><tr><th>No.</th><th>${tx("商品")}</th><th>${tx("单位")}</th><th>${tx("单价")}</th><th>${tx("数量")}</th><th>${tx("金额")}</th></tr></thead><tbody>${groups.map(c => `<tr class="quick-category-row"><th colspan="6">${tx(c)} <span>${tx("{0} 项", [list.filter(p => p.category === c).length])}</span></th></tr>${list.filter(p => p.category === c).map((p, i) => {
-      const q = quote(p, store.id), qty = model.state.cart[p.id] || 0;
+      const q = quote(p, store.id), qty = ctx.catalogueCartQuantity?ctx.catalogueCartQuantity(p.id):model.state.cart[p.id]||0;
       return `<tr class="quick-order-row"><td class="muted-copy">${String(i + 1).padStart(2, '0')}</td><td class="quick-product-cell"><div class="quick-product">${(p.image ? `<button type="button" class="quick-product-photo product-image-button" data-action="price-info" data-id="${esc(p.id)}" aria-haspopup="dialog" ${ta("aria-label", "查看{0}的商品详情", [esc(p.name)])}><img src="${esc(p.image)}" alt="" loading="lazy"></button>` : `<button type="button" class="quick-product-symbol product-image-button" data-action="price-info" data-id="${esc(p.id)}" aria-haspopup="dialog" ${ta("aria-label", "查看{0}的商品详情", [esc(p.name)])}>${icon('box')}</button>`)}<div>${productName(p, 'quick-name')}<span class="quick-spec">${esc(p.spec)}</span>${orderingEquations(p,store)}</div></div></td><td class="quick-unit">${unitSelector(p)}</td><td class="quick-price">${(q.price === null ? `<span class="quote-unavailable">${tx("待报价")}</span>` : `<strong>${money(q.price)}</strong><span class="tax-label">${taxLabel(q)}</span>`)}</td><td class="quick-quantity">${(q.price === null ? `<button class="text-button" data-action="price-info" data-id="${esc(p.id)}">${tx("查看待确认项")}</button>` : qtyControl(p.id, qty, model.getUnitOrderableStock(store.id,p.id,model.getCartUnit(p.id))))}</td><td class="quick-amount" data-line-amount="${p.id}">${(qty > 0 ? amount(p, qty, store.id) : '—')}</td></tr>`;
     }).join('')}`).join('')}</tbody></table></section>`;
   }

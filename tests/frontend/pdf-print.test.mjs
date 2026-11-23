@@ -5,7 +5,7 @@ import {JSDOM} from 'jsdom';
 const bundle=(await build({entryPoints:['src/ui/pdf-print.js'],bundle:true,write:false,format:'iife',globalName:'Print'})).outputFiles[0].text;
 function setup(t,{blocked=false}={}){
  const main=new JSDOM('',{url:'https://print.test',runScripts:'outside-only'}),popup=new JSDOM('',{url:'https://print.test',runScripts:'outside-only'}),w=main.window,p=popup.window;
- t.after(()=>{p.dispatchEvent(new p.Event('pagehide'));main.window.close();popup.window.close();});let printed=0,closed=0,revoked=[];p.closed=false;p.focus=()=>{};p.print=()=>printed++;p.close=()=>{closed++;p.closed=true;};w.open=()=>blocked?null:p;w.eval(bundle);
+ t.after(()=>{p.dispatchEvent(new p.Event('pagehide'));main.window.close();popup.window.close();});let printed=0,closed=0,revoked=[];p.closed=false;p.focus=()=>{};p.print=()=>printed++;p.close=()=>{closed++;p.closed=true;};w.open=()=>blocked?null:p;w.TextEncoder=TextEncoder;w.eval(bundle);
  w.URL.createObjectURL=()=>`blob:page-${Math.random()}`;w.URL.revokeObjectURL=url=>revoked.push(url);
  w.HTMLCanvasElement.prototype.getContext=()=>({});w.HTMLCanvasElement.prototype.toBlob=callback=>callback(new Blob(['image']));
  Object.defineProperty(p.HTMLImageElement.prototype,'src',{set(){queueMicrotask(()=>this.onload?.());}});
@@ -29,4 +29,8 @@ test('blocked popups and timed out rendering fail specifically while close remai
  const blocked=setup(t,{blocked:true});assert.throws(()=>blocked.w.Print.openPDFPrintWindow(),/打印窗口被拦截/);
  const h=setup(t),job=h.w.Print.openPDFPrintWindow({loadRenderer:()=>new Promise(()=>{}),timeoutMs:10});await job.show([new Uint8Array([1])]);assert.match(h.p.document.body.textContent,/打印准备超时/);assert.equal(h.p.document.querySelectorAll('button')[2].disabled,false);assert.equal(h.printed(),0);
  h.p.document.querySelectorAll('button')[2].click();assert.equal(h.closed(),1);
+});
+
+test('print-to-PDF uses the same recipient and delivery-date filename stem',async t=>{
+ const h=setup(t),job=h.w.Print.openPDFPrintWindow({filename:'测试/门店_2026-11-03.pdf',loadRenderer:async()=>h.renderer});assert.equal(h.p.document.title,'测试_门店_2026-11-03');await job.show([new Uint8Array([1,2])]);assert.equal(h.p.document.title,'测试_门店_2026-11-03');
 });

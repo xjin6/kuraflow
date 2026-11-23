@@ -683,14 +683,14 @@ test('price-plan deletion preserves quotes and history, requires no active membe
 });
 
 test('partial quantity restoration rejects stale physical packing confirmation and only releases the missing share',async()=>{
- const {admin,store,pid}=await setup('partial-packing-race');const {result:o}=await executeCommand(db,store,command('submitOrder',[store.storeId,{[pid]:6},tokyoToday()]));
+ const {admin,store,pid}=await setup('partial-packing-race');const {result:o}=await executeCommand(db,store,command('submitOrder',[store.storeId,{[pid]:6},earliestStoreDeliveryDate()]));
  const shortage=await executeCommand(db,admin,command('setPackingShortfall',[o.id,pid,2,0],{expectedOrderVersion:0}));assert.equal(shortage.result.editVersion,1);assert.equal(shortage.result.items[0].qty,6);assert.equal(shortage.state.inventory[pid],6);
  const restored=await executeCommand(db,admin,command('setPackingShortfall',[o.id,pid,0,1],{expectedOrderVersion:1}));assert.equal(restored.result.editVersion,2);assert.equal(restored.state.inventory[pid],4);
  await assert.rejects(executeCommand(db,admin,command('setPackLineDone',[o.id,pid,true],{expectedOrderVersion:1})),{status:409});assert.equal((await getState(db,admin)).state.orders[0].items[0].packingConfirmed,false);
 });
 test('new issuer snapshots and store history expose only public issuance fields with template and historical category',async()=>{
  const {admin,store,pid}=await setup('issuer-snapshot-safe');const tenant=await db.prepare('SELECT core_json FROM tenants WHERE id=?').bind(admin.tenantId).first(),core=JSON.parse(tenant.core_json);core.settings={...core.settings,issuer:{bank:'PRIVATE-BANK'},issuerVersion:3,companyName:'测试发行方'};await db.prepare('UPDATE tenants SET core_json=? WHERE id=?').bind(JSON.stringify(core),admin.tenantId).run();
- const {result:order}=await executeCommand(db,store,command('submitOrder',[store.storeId,{[pid]:1},tokyoToday()]));assert.equal(order.documentIssuer.issuer.name,'测试发行方');assert.equal(order.documentIssuer.version,3);assert.equal(order.documentIssuer.issuer.bank,undefined);assert.equal(order.documentTemplate,'general');assert.equal(order.items[0].category,'冷冻品');assert.doesNotMatch(JSON.stringify(order),/PRIVATE-BANK/);
+ const {result:order}=await executeCommand(db,store,command('submitOrder',[store.storeId,{[pid]:1},earliestStoreDeliveryDate()]));assert.equal(order.documentIssuer.issuer.name,'测试发行方');assert.equal(order.documentIssuer.version,3);assert.equal(order.documentIssuer.issuer.bank,undefined);assert.equal(order.documentTemplate,'general');assert.equal(order.items[0].category,'冷冻品');assert.doesNotMatch(JSON.stringify(order),/PRIVATE-BANK/);
 });
 
 test('new-order rounding policy is server-owned and historical reads or note edits never upgrade old orders',async()=>{
@@ -698,10 +698,36 @@ test('new-order rounding policy is server-owned and historical reads or note edi
  const legacy={id:'LEGACY-EXACT',storeId:store.storeId,date:tokyoToday(),deliveryDate:tokyoToday(),submittedAt:new Date().toISOString(),stage:'pending',items:[{productId:pid,productName:'Synthetic legacy',category:'冷冻品',qty:1,unit:'箱',baseQty:1,perBase:1,price:100.5,taxBasis:'exclusive',taxRate:0,packedQty:0}]};
  await db.prepare('INSERT INTO orders(tenant_id,id,store_id,stage,data_json,created_at) VALUES(?,?,?,?,?,?)').bind(admin.tenantId,legacy.id,store.storeId,'pending',JSON.stringify(legacy),legacy.submittedAt).run();
  const saved=await executeCommand(db,store,command('submitOrder',[store.storeId,{[pid]:1},earliestStoreDeliveryDate()],{documentRoundingPolicy:'legacy-exact-v1'}));
- assert.equal(saved.result.documentRoundingPolicy,'jpy-document-half-up-v1');
- const visible=(await getState(db,store)).state.orders;assert.equal(visible.find(o=>o.id===legacy.id).documentRoundingPolicy,'legacy-exact-v1');assert.equal(visible.find(o=>o.id===saved.result.id).documentRoundingPolicy,'jpy-document-half-up-v1');
+ assert.equal(saved.result.documentRoundingPolicy,'jpy-document-half-up-v2');
+ const visible=(await getState(db,store)).state.orders;assert.equal(visible.find(o=>o.id===legacy.id).documentRoundingPolicy,'legacy-exact-v1');assert.equal(visible.find(o=>o.id===saved.result.id).documentRoundingPolicy,'jpy-document-half-up-v2');
  const read=async()=>JSON.parse((await db.prepare('SELECT data_json FROM orders WHERE tenant_id=? AND id=?').bind(admin.tenantId,legacy.id).first()).data_json);
  assert.deepEqual(await read(),legacy);
  await executeCommand(db,admin,command('setOrderDocumentNote',[legacy.id,'客户可见合成备注',0]));assert.equal((await read()).documentRoundingPolicy,undefined);
  await assert.rejects(executeCommand(db,admin,command('setOrderDocumentRoundingPolicy',[legacy.id,'jpy-document-half-up-v1',1])),{status:400,code:'UNKNOWN_COMMAND'});
+});
+
+test('recipient snapshots are server-owned, public-only, and stable after store updates in both projections',async()=>{
+ const {admin,store,pid}=await setup('recipient-snapshot-safe');
+ const saved=await executeCommand(db,store,command('submitOrder',[store.storeId,{[pid]:1},earliestStoreDeliveryDate()],{documentRecipient:{version:1,store:{name:'Forged recipient'}}}));
+ assert.deepEqual(saved.result.documentRecipient,{version:1,store:{name:'门店 A'}});
+ await executeCommand(db,admin,command('setPackLineDone',[saved.result.id,pid,true]));
+ for(const stage of ['ready','delivering','delivered'])await executeCommand(db,admin,command('setStage',[saved.result.id,stage]));
+ await executeCommand(db,admin,command('updateStore',[store.storeId,{name:'新门店名称'}]));
+ const snapshot=await getState(db,admin),persisted=snapshot.state.orders.find(o=>o.id===saved.result.id);
+ assert.equal(persisted.documentRecipient.store.name,'门店 A');assert.equal(snapshot.state.stores.find(s=>s.id===store.storeId).name,'新门店名称');
+ persisted.documentRecipient.store.account='SECRET-ACCOUNT';persisted.documentRecipient.store.cost=12345;
+ await db.prepare('UPDATE orders SET data_json=? WHERE tenant_id=? AND id=?').bind(JSON.stringify(persisted),admin.tenantId,persisted.id).run();
+ const visible=(await getState(db,store)).state.orders.find(o=>o.id===persisted.id),history=await getOrderHistory(db,store,{revision:snapshot.revision});
+ assert.deepEqual(visible.documentRecipient,{version:1,store:{name:'门店 A'}});assert.deepEqual(history.orders.find(o=>o.id===persisted.id).documentRecipient,visible.documentRecipient);
+ assert.doesNotMatch(JSON.stringify(visible.documentRecipient),/SECRET|cost/);
+});
+
+test('previous integer-yen orders keep v1 and absent recipient snapshots through reads and note edits',async()=>{
+ const {admin,store,pid}=await setup('historical-v1-policy');
+ const historical={id:'HISTORICAL-V1',storeId:store.storeId,date:tokyoToday(),deliveryDate:tokyoToday(),submittedAt:new Date().toISOString(),stage:'pending',documentRoundingPolicy:'jpy-document-half-up-v1',items:[{productId:pid,qty:1,unit:'箱',price:265.27,taxBasis:'exclusive',taxRate:.08,packedQty:0}]};
+ await db.prepare('INSERT INTO orders(tenant_id,id,store_id,stage,data_json,created_at) VALUES(?,?,?,?,?,?)').bind(admin.tenantId,historical.id,store.storeId,'pending',JSON.stringify(historical),historical.submittedAt).run();
+ const before=(await getState(db,store)).state.orders.find(o=>o.id===historical.id);assert.equal(before.documentRoundingPolicy,'jpy-document-half-up-v1');assert.equal(before.documentRecipient,undefined);
+ await executeCommand(db,admin,command('setOrderDocumentNote',[historical.id,'补充客户备注',0]));
+ const saved=(await loadState(db,admin.tenantId)).state.orders.find(o=>o.id===historical.id);
+ assert.equal(saved.documentRoundingPolicy,'jpy-document-half-up-v1');assert.equal(saved.documentRecipient,undefined);assert.deepEqual(saved.items,historical.items);
 });

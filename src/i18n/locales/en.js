@@ -2464,5 +2464,14 @@ export default {
   "去核对": "Review",
   "含税商品金额": "Goods total incl. tax",
   "部分商品税率待确认": "Tax rates for some items are unconfirmed",
-  "关闭订货单": "Close order sheet"
+  "关闭订货单": "Close order sheet",
+  "核对上次提交": "Check previous submission",
+  "上次订货结果待确认，请先核对；不会重复下单。": "The previous order result is unconfirmed. Check it first; the order will not be duplicated.",
+  "无法保存提交状态，请允许本站存储后重试。": "Unable to save submission status. Allow storage for this site and try again.",
+  "订货结果已确认。": "Order result confirmed.",
+  "客户资料已更新，请重新打开设置后再保存。": "Customer details have changed. Reopen settings before saving.",
+  "此创建请求的资料已变更，请核对已创建的管理员。": "The details of this creation request have changed. Check the administrator already created.",
+  "收货方资料不同，请逐笔查看纳品书。": "Recipient details differ. View each order’s delivery note separately.",
+  "{0} 条汇总": "{0} summaries",
+  "页面已更新，请刷新后继续；提交结果不明时，请先核对最近订单。": "This page has been updated. Refresh before continuing; if a submission result is unknown, check recent orders first."
 };

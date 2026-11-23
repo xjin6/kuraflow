@@ -151,12 +151,32 @@ export async function createKitchen(db,env,actor,body,{writeGuard}={}) {
 }
 export async function createStaff(db,actor,body,{writeGuard}={}) {
   const scope=await allowedScope(db,actor,body),loginId=username(body.username),name=text(body.name||loginId,'姓名'),contact=text(body.contact,'联系方式',120,true);
-  const id=text(body.requestId||crypto.randomUUID(),'请求编号',160),prior=await db.prepare('SELECT a.*,(SELECT deleted_at FROM staff_account_archives x WHERE x.account_id=a.id) AS deleted_at FROM staff_accounts a WHERE a.id=?').bind(id).first();
-  if(prior){if(prior.tenant_id!==scope.tenantId||prior.store_id!==scope.storeId||prior.login_id!==loginId||prior.account_role!=='member'||prior.deleted_at)fail('请求编号冲突。',409);return {account:publicAccount(prior)};}
-  const hashed=await passwordHash(body.password),actorGuard=ownerWriteGuard(actor,writeGuard);
+  if(typeof body.password!=='string'||body.password.length<12||body.password.length>128)fail('密码须为 12～128 个字符。');
+  const id=text(body.requestId||crypto.randomUUID(),'请求编号',160),actorGuard=ownerWriteGuard(actor,writeGuard);
+  const previous=()=>db.prepare('SELECT a.*,(SELECT deleted_at FROM staff_account_archives x WHERE x.account_id=a.id) AS deleted_at FROM staff_accounts a WHERE a.id=?').bind(id).first();
+  const replay=async prior=>{
+    if(prior.tenant_id!==scope.tenantId||prior.store_id!==scope.storeId||prior.role!==scope.role||prior.login_id!==loginId||prior.account_role!=='member'||prior.deleted_at)fail('请求编号冲突。',409);
+    if(prior.version!==0||prior.status!=='active')fail('账号状态已变更，请刷新后重试。',409,'ACCOUNT_CHANGED');
+    // Verify the effective creation fields against the saved account. Reuse its
+    // salted, slow password hash; never persist a fast request/password digest.
+    if(prior.name!==name||prior.contact!==contact||!await passwordMatches(body.password,prior.password_hash))fail('此创建请求的资料已变更，请核对已创建的管理员。',409,'ACCOUNT_CREATE_CONFLICT');
+    const current=await db.prepare(`SELECT a.* FROM staff_accounts a WHERE a.id=? AND a.version=? AND a.status='active'
+      AND NOT EXISTS(SELECT 1 FROM staff_account_archives x WHERE x.account_id=a.id)
+      AND ${actorGuard.sql} AND ${activeStoreGuard}`).bind(id,prior.version,...actorGuard.params,scope.storeId,scope.tenantId,scope.storeId).first();
+    if(!current)fail('账号状态已变更，请刷新后重试。',409,'ACCOUNT_CHANGED');
+    return {account:publicAccount(current)};
+  };
+  const prior=await previous();if(prior)return replay(prior);
+  const hashed=await passwordHash(body.password);
   try{await db.batch([
     db.prepare(`INSERT INTO staff_accounts(id,login_id,tenant_id,store_id,role,account_role,name,contact,status,password_hash,created_at) SELECT ?,?,?,?,?,'member',?,?,'active',?,? WHERE ${actorGuard.sql} AND ${activeStoreGuard}`).bind(id,loginId,scope.tenantId,scope.storeId,scope.role,name,contact,hashed,now(),...actorGuard.params,scope.storeId,scope.tenantId,scope.storeId),guard(db),audit(db,actor,'添加管理员',id,scope.tenantId,scope.storeId)
-  ]);}catch(error){if(/login_id|staff_username_normalized/.test(error.message))fail('账号名已被使用，请换一个。',409);if(/CHECK constraint/.test(error.message))fail('账号状态已变更，请刷新后重试。',409);throw error;}
+  ]);}catch(error){
+    // Two copies may both read "absent" before hashing. Recover only the same
+    // committed creation; a changed payload must not become a successful retry.
+    if(/UNIQUE/.test(error.message)){const saved=await previous();if(saved)return replay(saved);}
+    if(/login_id|staff_username_normalized/.test(error.message))fail('账号名已被使用，请换一个。',409);
+    if(/CHECK constraint/.test(error.message))fail('账号状态已变更，请刷新后重试。',409);throw error;
+  }
   return {account:publicAccount({id,login_id:loginId,tenant_id:scope.tenantId,store_id:scope.storeId,role:scope.role,account_role:'member',name,contact,status:'active',created_at:now()})};
 }
 async function manageStaff(db,actor,body,{writeGuard}={}) {
@@ -259,7 +279,7 @@ function inlineStoreImage(value) {
 }
 async function platformCustomer(db,actor,params) {
   requirePlatform(actor);
-  const tenantId=text(params.get('tenant'),'中央厨房',160),org=await orgFor(db,tenantId);
+  const tenantId=text(params.get('tenant'),'中央厨房',160),org=await db.prepare('SELECT o.*,t.name,t.core_json,COALESCE(v.version,0) AS settingsVersion FROM organizations o JOIN tenants t ON t.id=o.tenant_id LEFT JOIN organization_settings_versions v ON v.tenant_id=o.tenant_id WHERE o.tenant_id=?').bind(tenantId).first();
   if(!org)fail('中央厨房不存在。',404);
   const stored=JSON.parse(org.core_json).stores||[];
   // Select the credential-presence flags in SQL; never load hashes or ciphers
@@ -279,7 +299,7 @@ async function platformCustomer(db,actor,params) {
       ?'/api/platform/store-image?'+new URLSearchParams({tenant:tenantId,store:store.id}):null;
     return {...fields,imageUrl,hasMaster:scoped.some(account=>account.hasMaster),accounts:scoped};
   });
-  return {customer:{id:tenantId,name:org.name,active:org.active===1,plan:org.plan,expiresOn:org.expires_on,ownerName:owner?.name||'',contact:owner?.contact||'',...await organizationAvatar(db,tenantId)},stores,managementAccounts};
+  return {customer:{id:tenantId,name:org.name,active:org.active===1,plan:org.plan,expiresOn:org.expires_on,settingsVersion:org.settingsVersion,ownerName:owner?.name||'',contact:owner?.contact||'',...await organizationAvatar(db,tenantId)},stores,managementAccounts};
 }
 async function platformStoreImage(env,actor,params) {
   requirePlatform(actor);
@@ -327,12 +347,28 @@ async function platformResetPassword(db,actor,body,{writeGuard}={}) {
 }
 async function platformList(db,actor) {
   requirePlatform(actor);
-  const rows=await db.prepare("SELECT t.id,t.name,o.plan,o.active,o.expires_on,NULL AS admin_limit,o.store_limit,a.name AS owner_name,a.contact,a.status AS owner_status,k.account_id AS has_master,(SELECT COUNT(*) FROM staff_accounts x WHERE x.tenant_id=t.id AND x.role='admin' AND x.account_role='member' AND x.status!='disabled') AS seats FROM tenants t LEFT JOIN organizations o ON o.tenant_id=t.id LEFT JOIN staff_accounts a ON a.tenant_id=t.id AND a.role='admin' AND a.account_role='owner' LEFT JOIN account_keys k ON k.account_id=a.id ORDER BY t.created_at DESC").all();return {kitchens:await withOrganizationAvatars(db,rows.results)};
+  const rows=await db.prepare("SELECT t.id,t.name,o.plan,o.active,o.expires_on,COALESCE(v.version,0) AS settingsVersion,NULL AS admin_limit,o.store_limit,a.name AS owner_name,a.contact,a.status AS owner_status,k.account_id AS has_master,(SELECT COUNT(*) FROM staff_accounts x WHERE x.tenant_id=t.id AND x.role='admin' AND x.account_role='member' AND x.status!='disabled') AS seats FROM tenants t LEFT JOIN organizations o ON o.tenant_id=t.id LEFT JOIN organization_settings_versions v ON v.tenant_id=t.id LEFT JOIN staff_accounts a ON a.tenant_id=t.id AND a.role='admin' AND a.account_role='owner' LEFT JOIN account_keys k ON k.account_id=a.id ORDER BY t.created_at DESC").all();return {kitchens:await withOrganizationAvatars(db,rows.results)};
 }
 async function editKitchen(db,actor,body,{writeGuard}={}) {
-  requirePlatformOwner(actor);const id=text(body.tenantId||body.id,'中央厨房',160),org=await orgFor(db,id);if(!org)fail('中央厨房尚未开通。',404);const opts=settings(body),active=body.active===false?0:1;
+  requirePlatformOwner(actor);
+  const conflict=()=>fail('客户资料已更新，请重新打开设置后再保存。',409,'CUSTOMER_SETTINGS_CHANGED');
+  if(!Number.isSafeInteger(body.settingsVersion)||body.settingsVersion<0||body.settingsVersion===Number.MAX_SAFE_INTEGER)conflict();
+  const id=text(body.tenantId||body.id,'中央厨房',160),org=await orgFor(db,id);if(!org)fail('中央厨房尚未开通。',404);const opts=settings(body),active=body.active===false?0:1;
   const details=body.ownerName?[db.prepare("UPDATE staff_accounts SET name=?,contact=? WHERE tenant_id=? AND role='admin' AND account_role='owner'").bind(text(body.ownerName,'负责人姓名'),text(body.contact,'联系方式',120,true),id)]:[];
-  await guardedAccountBatch(db,[...sessionGuards(db,writeGuard),db.prepare('UPDATE organizations SET plan=?,active=?,expires_on=?,admin_limit=3,store_limit=3 WHERE tenant_id=?').bind(opts.plan,active,opts.expires,id),...details,...(active?[]:[db.prepare('DELETE FROM account_sessions WHERE account_id IN (SELECT id FROM staff_accounts WHERE tenant_id=?)').bind(id)]),audit(db,actor,active?'更新客户配置':'停用中央厨房',id,id)]);return {ok:true};
+  try{await db.batch([
+    ...sessionGuards(db,writeGuard),
+    db.prepare('INSERT INTO organization_settings_versions(tenant_id,version) SELECT ?,1 WHERE COALESCE((SELECT version FROM organization_settings_versions WHERE tenant_id=?),0)=? ON CONFLICT(tenant_id) DO UPDATE SET version=organization_settings_versions.version+1 WHERE organization_settings_versions.version=?').bind(id,id,body.settingsVersion,body.settingsVersion),
+    guard(db),
+    db.prepare('UPDATE organizations SET plan=?,active=?,expires_on=?,admin_limit=3,store_limit=3 WHERE tenant_id=?').bind(opts.plan,active,opts.expires,id),
+    guard(db),...details,...(active?[]:[db.prepare('DELETE FROM account_sessions WHERE account_id IN (SELECT id FROM staff_accounts WHERE tenant_id=?)').bind(id)]),audit(db,actor,active?'更新客户配置':'停用中央厨房',id,id),
+  ]);}catch(error){
+    if(/CHECK constraint|UNIQUE constraint/.test(String(error.message))){
+      if(writeGuard){const current=await db.prepare('SELECT ('+writeGuard.sql+') AS allowed').bind(...writeGuard.params).first();if(!current?.allowed)fail('账号状态已变更，请刷新后重试。',409,'ACCOUNT_CHANGED');}
+      conflict();
+    }
+    throw error;
+  }
+  return {ok:true,settingsVersion:body.settingsVersion+1};
 }
 async function issueSession(db,account,config) {
   const token=randomToken();await db.batch([db.prepare("INSERT INTO account_sessions(hash,account_id,expires,version) SELECT ?,id,?,version FROM staff_accounts WHERE id=? AND version=? AND status='active' AND NOT EXISTS(SELECT 1 FROM staff_account_archives x WHERE x.account_id=staff_accounts.id)").bind(await hashToken(token),now()+SESSION_AGE,account.id,account.version),guard(db),db.prepare('UPDATE staff_accounts SET last_login=? WHERE id=?').bind(now(),account.id)]);
@@ -372,7 +408,7 @@ async function authEndpoint(request,env,path,config) {
 export async function handleAccounts(request,env) {
   const url=new URL(request.url),path=url.pathname;if(!path.startsWith('/api/accounts/')&&!path.startsWith('/api/platform/')&&!path.startsWith('/api/team/'))return null;
   try {
-    if(['/api/platform/customer','/api/platform/store-image','/api/platform/staff/password','/api/team/delete','/api/team/restore','/api/team/list'].includes(path)&&env.DB.withSession)env={...env,DB:env.DB.withSession('first-primary')};
+    if(['/api/platform/customer','/api/platform/store-image','/api/platform/staff/password','/api/platform/kitchens','/api/platform/update','/api/team/create','/api/team/delete','/api/team/restore','/api/team/list'].includes(path)&&env.DB.withSession)env={...env,DB:env.DB.withSession('first-primary')};
     const config=deployment(request,env);if(path.startsWith('/api/accounts/'))return await authEndpoint(request,env,path,config);
     const actor=await getIdentity(request,env);if(!actor)fail('请先登录。',401);
     if(request.method==='GET') {

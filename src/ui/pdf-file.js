@@ -2,8 +2,8 @@
 export function safePDFFilename(name) {
   const value=String(name||'納品書').normalize('NFC').replace(/[\\/:*?"<>|\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g,'_').replace(/\.pdf$/i,'').trim().replace(/[. ]+$/g,'');
   const chars=Array.from(value||'納品書');
-  // Keep the identifying suffix (order/day and split group) when a store name
-  // is unusually long, so beverage/other PDFs cannot collapse to one ZIP name.
+  // Keep the identifying suffix, including the delivery date, when a store
+  // name is unusually long. Split notes use separate ZIP directories.
   let stem=chars.length>170?chars.slice(0,110).join('')+'_'+chars.slice(-59).join(''):chars.join('');
   // Native share targets create temporary files. Bound UTF-8 bytes as well as
   // characters so long CJK names fit common 255-byte filesystem name limits.

@@ -1,5 +1,7 @@
 import {publicDocumentIssuer,issuerFromSettings} from './document-issuer.js';
-import {CURRENT_DOCUMENT_ROUNDING_POLICY} from './document-templates.js';
+import {CURRENT_DOCUMENT_ROUNDING_POLICY,usesDecimalMoney,sumOrderMoney} from './document-templates.js';
+import {decimalRound,decimalProduct,decimalTax,legacyRoundMoney} from './decimal-money.js';
+import {recipientFromStore} from './document-recipient.js';
 import {createQuantityLedger,adjustQuantityLedger,redeemQuantityLedger} from './preorder-ledger.js';
 import {deliveryItems,deliveryQuantity,deliveryBaseQuantity,shortageQuantity} from './fulfillment.js';
 import {dispatchName} from './dispatch-name.js';
@@ -22,7 +24,7 @@ export const stores = materialStores;
 const STAGES = ['pending', 'packing', 'ready', 'delivering', 'delivered'];
 const TAX_BASES = ['unspecified', 'exclusive', 'inclusive'];
 const clone = value => JSON.parse(JSON.stringify(value));
-const roundMoney = value => Math.round((value + Number.EPSILON) * 100) / 100;
+const roundMoney = decimalRound;
 const isBlank = value => value === null || value === undefined || (typeof value === 'string' && value.trim() === '');
 function syncPackingIssues(order, item, done, now = new Date().toISOString()) {
   if (done && isPackingShortage(item)) {
@@ -619,7 +621,7 @@ export class KitchenModel {
     return {price,taxBasis:meta.taxBasis || 'unspecified',taxRate:meta.taxRate ?? null,source:clone(meta.source ?? null),kind:meta.kind || (price === null ? 'unquoted' : 'reference')};
   }
   orderSubtotal(order) {
-    return roundMoney(deliveryItems(order).reduce((sum, item) => sum + (isBlank(item.price) ? 0 : roundMoney(deliveryQuantity(item) * item.price)), 0));
+    return sumOrderMoney(order,deliveryItems(order).map(item=>isBlank(item.price)?0:usesDecimalMoney(order)?decimalProduct([deliveryQuantity(item),item.price]):legacyRoundMoney(deliveryQuantity(item)*item.price)));
   }
   orderTotal(order) { return this.orderSubtotal(order); }
   orderUnquotedCount(order) { return deliveryItems(order).filter(item => item.qty > 0 && isBlank(item.price)).length; }
@@ -629,13 +631,12 @@ export class KitchenModel {
   }
   orderTax(order) {
     if (!this.orderTaxKnown(order)) return null;
-    return roundMoney(deliveryItems(order).reduce((sum, item) => {
-      const amount = roundMoney(deliveryQuantity(item) * item.price);
+    return sumOrderMoney(order,deliveryItems(order).map(item => {
+      const amount = usesDecimalMoney(order)?decimalProduct([deliveryQuantity(item),item.price]):legacyRoundMoney(deliveryQuantity(item)*item.price);
       // Match the settled/PDF line arithmetic; rounding only the final tax
       // sum can disagree with the sum of the already-rounded line taxes.
-      const tax = roundMoney(item.taxBasis === 'exclusive' ? amount * item.taxRate : amount - amount / (1 + item.taxRate));
-      return sum + tax;
-    }, 0));
+      return usesDecimalMoney(order)?decimalTax(amount,item.taxBasis,item.taxRate):legacyRoundMoney(item.taxBasis==='exclusive'?amount*item.taxRate:amount-amount/(1+item.taxRate));
+    }));
   }
   status(order) { return order.stage; }
   getQuotePlans(includeDeleted=false) { return (this.state.quotePlans||[]).filter(plan=>includeDeleted||!plan.deletedAt); }
@@ -1017,6 +1018,7 @@ export class KitchenModel {
       id: `${prefix}${String(sequence).padStart(2, '0')}`, storeId, date: DEMO_DATE, deliveryDate,
       submittedAt: new Date().toISOString(), stage: 'pending', isDemo: true, origin: 'manual_preview', note: String(note).trim(), items,
       documentRoundingPolicy: CURRENT_DOCUMENT_ROUNDING_POLICY,
+      documentRecipient: recipientFromStore(this.getStore(storeId)),
     };
     if(this.documentIssuer){order.documentIssuer={version:this.documentIssuer.version,issuer:publicDocumentIssuer(this.documentIssuer.issuer)};}
     else if(this.state.settings?.issuer){order.documentIssuer={version:this.state.settings.issuerVersion||0,issuer:issuerFromSettings(this.state.settings,company)};}

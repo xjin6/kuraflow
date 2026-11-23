@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import {assertPrivatePathPermissions} from '../helpers/private-path-permissions.mjs';
 import {createFlowArchive,flowActorKey,sanitizeFlowSVG,safeFlowImage} from '../../scripts/flow/flow-archive.mjs';
 const actor={role:'admin',tenantId:'kitchen-a',userId:'owner-a'};
 const svg='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 500"><rect width="800" height="500" fill="#fff"/><text x="40" y="60" font-size="24">库存概览</text></svg>';
@@ -28,7 +29,7 @@ test('conversation history survives restart and isolates tenant and individual m
  for(const other of [{...actor,tenantId:'kitchen-b'},{...actor,userId:'member-b'}]){assert.equal((await store.list(other)).conversations.length,0);await assert.rejects(store.get(other,row.id),{status:404});}
  for(const bad of [null,{...actor,role:'store'},{...actor,role:'platform'},{...actor,storeId:'store-a'}])assert.throws(()=>flowActorKey(bad),{status:403});
  await assert.rejects(store.get(actor,'../../secrets'),{status:404});
- const file=path.join(dir,'flow-conversations',flowActorKey(actor),row.id+'.json');assert.equal((await fs.stat(file)).mode&0o777,0o600);
+ const file=path.join(dir,'flow-conversations',flowActorKey(actor),row.id+'.json');await assertPrivatePathPermissions(t,file,0o600);
 });
 test('soft deletion hides history, prevents stale resurrection, and restores all content',async t=>{
  const {store}=await fixture(t),row=await store.save(actor,{messages:[{role:'user',text:'保留内容'}]});
