@@ -2,6 +2,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 export const projectRoot=path.resolve(fileURLToPath(new URL('../../',import.meta.url)));
 export const browserSources={
+  "store-cart-ui.js": "src/features/orders/store-cart-ui.js",
   "document-issuer.js": "src/shared/document-issuer.js",
   "preorder-ledger.js": "src/shared/preorder-ledger.js",
   "preorder-ui.js": "src/features/stores/preorder-ui.js",
@@ -62,6 +63,7 @@ export const browserSources={
   "japan-addresses.js": "src/shared/japan-addresses.js"
 };
 export const styleSources={
+  "store-cart.css": "src/styles/store-cart.css",
   "pdf-preview.css": "src/styles/pdf-preview.css",
   "preorder.css": "src/styles/preorder.css",
   "store-order-editor.css": "src/styles/store-order-editor.css",

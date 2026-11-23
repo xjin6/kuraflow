@@ -13,8 +13,9 @@ export function createBusinessUI(ctx) {
   const quote = (p, storeId = activeStore().id) => { const q = ui.role === 'client' ? model.getUnitQuote(storeId,p.id,model.getCartUnit(p.id)) : model.getQuote(storeId,p.id); return { ...q, kind: q.kind === 'manual' ? '管理员设置' : q.kind === 'reference' ? '销售报价参考' : q.kind === 'unquoted' ? '尚待报价' : q.kind }; };
   const amount = (p, qty, storeId = activeStore().id) => quote(p, storeId).price === null ? t('待报价') : money(Math.round(qty * quote(p, storeId).price * 100) / 100);
   const catalogueProducts = () => ui.role === 'client' ? model.getOrderableProducts(activeStore().id) : model.getProducts();
-  const filtered = () => catalogueProducts().filter(p => (ui.category === '全部商品' || p.category === ui.category) && matchesSearch(ui.query,p.name,p.spec,p.sku));
+  const filtered = () => catalogueProducts().filter(p => ((ui.role === 'client' && String(ui.query || '').trim()) || ui.category === '全部商品' || p.category === ui.category) && matchesSearch(ui.query,p.name,p.spec,p.sku));
   const chips = () => `<div class="category-chips">${['全部商品', ...catalogueProducts().map(p => p.category).filter((c, i, arr) => arr.indexOf(c) === i)].map(c => `<button class="chip ${ui.category === c ? 'active' : ''}" data-action="category" data-category="${esc(c)}">${tx(c)}</button>`).join('')}</div>`;
+  const orderingCategories = () => `<nav class="category-chips ordering-category-nav" ${ta('aria-label','商品分类')}>${['全部商品', ...new Set(catalogueProducts().map(p=>p.category))].map(c=>`<button type="button" class="chip ${ui.category===c?'active':''}" data-action="category" data-category="${esc(c)}" aria-pressed="${ui.category===c}">${tx(c)}</button>`).join('')}</nav>`;
 
   function productCost(p) {
     if(Object.hasOwn(p,'costPrice'))return {price:p.costPrice,source:''};
@@ -31,12 +32,24 @@ export function createBusinessUI(ctx) {
   }
   let categoryScrollFrame = 0;
   function showCategory(category) {
+    const categoryScrollTop = document.querySelector('.ordering-category-nav')?.scrollTop || 0;
     ui.category = category;
     ctx.render();
+    // A second category tap can arrive before the frame callback. Restore the
+    // new navigation node now so that tap does not capture its initial zero.
+    const nextCategoryNav = document.querySelector('.ordering-category-nav');
+    if (nextCategoryNav) nextCategoryNav.scrollTop = categoryScrollTop;
     cancelAnimationFrame(categoryScrollFrame);
     categoryScrollFrame = requestAnimationFrame(() => {
       categoryScrollFrame = 0;
       if (ui.role !== 'client' || ui.page !== 'products') return;
+      const categoryNav = document.querySelector('.ordering-category-nav');
+      if (categoryNav) categoryNav.scrollTop = categoryScrollTop;
+      const productsScroll = document.querySelector('.ordering-products-scroll');
+      if (productsScroll && ['auto','scroll'].includes(getComputedStyle(productsScroll).overflowY)) {
+        productsScroll.scrollTop = 0;
+        return;
+      }
       const filters = document.querySelector('.ordering-filterbar');
       if (!filters) return;
       const sticky = getComputedStyle(filters).position === 'sticky';
@@ -93,16 +106,32 @@ export function createBusinessUI(ctx) {
   }
   function clientProductsPage() {
     const store = activeStore(), list = filtered();
-    return titleHeading(tx("我要订货"), '按原订货单品类排列，箱、袋、个与 KG 分开计价。', clientStoreSelect(), '每度商事 / RESTAURANT ORDERING') +
+    const searching = Boolean(String(ui.query || '').trim());
+    const resultLabel = searching ? tx('搜索结果') : tx(ui.category || '全部商品');
+    return titleHeading(tx("我要订货"), '', ctx.clientOrderingActions?.() || clientStoreSelect()) +
       `<div class="client-banner">${clientStoreHeader(store)}</div>
-      <div class="client-order-layout ordering-table-mode"><div class="client-product-list"><div class="ordering-filterbar"><div class="ordering-toolbar"><label class="search-box">${icon('search')}<input id="product-search" ${ta("aria-label", "搜索商品")} value="${esc(ui.query)}" ${ta("placeholder", "搜索品名、规格或编号")}></label></div>${chips()}</div>${quickOrderTable(list, store)}</div>${cartPanel()}</div>${mobileCartBar()}`;
+      <div class="client-order-layout ordering-table-mode category-ordering-mode"><div class="client-product-list"><div class="ordering-filterbar"><div class="ordering-toolbar"><label class="search-box">${icon('search')}<input id="product-search" ${ta("aria-label", "搜索商品")} value="${esc(ui.query)}" ${ta("placeholder", "搜索品名、规格或编号")}></label></div></div><div class="ordering-browser">${orderingCategories()}<div class="ordering-products-scroll ${!searching&&ui.category!=='全部商品'?'ordering-single-category':''}" ${ta('aria-label','可订购商品')}><div class="ordering-results-heading"><strong>${resultLabel}</strong><span>${tx('{0} 项',[list.length])}</span></div>${quickOrderTable(list, store)}</div></div></div>${cartPanel()}</div>${mobileCartBar()}`;
+  }
+  function orderingEquations(p, store) {
+    const quoted = new Set(model.getQuotedSaleUnits(store.id,p.id).map(unit=>unit.unit));
+    if (quoted.size < 2) return '';
+    const equations = model.getSaleUnitEquations(p.id).filter(e=>e.fromUnit!==e.toUnit&&quoted.has(e.fromUnit)&&quoted.has(e.toUnit)).map(e=>{
+      const from=model.getUnitFactor(p.id,e.fromUnit),to=model.getUnitFactor(p.id,e.toUnit),reverse=from/to,forward=to/from;
+      // Show an exact whole package where possible, using the stored factors
+      // rather than the legacy display equation's rounded fractional quantity.
+      if(reverse>=1&&Math.abs(reverse-Math.round(reverse))<1e-8)return {fromQty:1,fromUnit:e.toUnit,toQty:Math.round(reverse),toUnit:e.fromUnit};
+      if(forward>=1&&Math.abs(forward-Math.round(forward))<1e-8)return {fromQty:1,fromUnit:e.fromUnit,toQty:Math.round(forward),toUnit:e.toUnit};
+      return e;
+    });
+    if (!equations.length) return '';
+    return `<span class="quick-unit-equations">${equations.slice(0,2).map(e=>`${formatUnitQuantity(e.fromQty)} ${tx(e.fromUnit)} = ${formatUnitQuantity(e.toQty)} ${tx(e.toUnit)}`).join(' · ')}</span>`;
   }
   function quickOrderTable(list, store) {
     if (!list.length) return emptyState(tx("没有匹配的商品"), tx("请换一个关键词或分类。"), 'search');
     const groups = [...new Set(list.map(p => p.category))];
     return `<section class="section-card quick-order-table"><table><colgroup><col class="quick-col-number"><col class="quick-col-product"><col class="quick-col-unit"><col class="quick-col-price"><col class="quick-col-quantity"><col class="quick-col-amount"></colgroup><thead><tr><th>No.</th><th>${tx("商品")}</th><th>${tx("单位")}</th><th>${tx("单价")}</th><th>${tx("数量")}</th><th>${tx("金额")}</th></tr></thead><tbody>${groups.map(c => `<tr class="quick-category-row"><th colspan="6">${tx(c)} <span>${tx("{0} 项", [list.filter(p => p.category === c).length])}</span></th></tr>${list.filter(p => p.category === c).map((p, i) => {
       const q = quote(p, store.id), qty = model.state.cart[p.id] || 0;
-      return `<tr class="quick-order-row"><td class="muted-copy">${String(i + 1).padStart(2, '0')}</td><td><div class="quick-product">${(p.image ? `<button type="button" class="quick-product-photo product-image-button" data-action="price-info" data-id="${esc(p.id)}" aria-haspopup="dialog" ${ta("aria-label", "查看{0}的商品详情", [esc(p.name)])}><img src="${esc(p.image)}" alt="" loading="lazy"></button>` : `<span class="quick-product-symbol">${icon('box')}</span>`)}<div>${productName(p, 'quick-name')}<span class="quick-spec">${esc(p.spec)}</span></div></div></td><td class="quick-unit">${unitSelector(p)}</td><td class="quick-price">${(q.price === null ? `<span class="quote-unavailable">${tx("待报价")}</span>` : `<strong>${money(q.price)}</strong><span class="tax-label">${taxLabel(q)}</span>`)}</td><td>${(q.price === null ? `<button class="text-button" data-action="price-info" data-id="${esc(p.id)}">${tx("查看待确认项")}</button>` : qtyControl(p.id, qty, model.getUnitOrderableStock(store.id,p.id,model.getCartUnit(p.id))))}</td><td class="quick-amount" data-line-amount="${p.id}">${(qty > 0 ? amount(p, qty, store.id) : '—')}</td></tr>`;
+      return `<tr class="quick-order-row"><td class="muted-copy">${String(i + 1).padStart(2, '0')}</td><td class="quick-product-cell"><div class="quick-product">${(p.image ? `<button type="button" class="quick-product-photo product-image-button" data-action="price-info" data-id="${esc(p.id)}" aria-haspopup="dialog" ${ta("aria-label", "查看{0}的商品详情", [esc(p.name)])}><img src="${esc(p.image)}" alt="" loading="lazy"></button>` : `<button type="button" class="quick-product-symbol product-image-button" data-action="price-info" data-id="${esc(p.id)}" aria-haspopup="dialog" ${ta("aria-label", "查看{0}的商品详情", [esc(p.name)])}>${icon('box')}</button>`)}<div>${productName(p, 'quick-name')}<span class="quick-spec">${esc(p.spec)}</span>${orderingEquations(p,store)}</div></div></td><td class="quick-unit">${unitSelector(p)}</td><td class="quick-price">${(q.price === null ? `<span class="quote-unavailable">${tx("待报价")}</span>` : `<strong>${money(q.price)}</strong><span class="tax-label">${taxLabel(q)}</span>`)}</td><td class="quick-quantity">${(q.price === null ? `<button class="text-button" data-action="price-info" data-id="${esc(p.id)}">${tx("查看待确认项")}</button>` : qtyControl(p.id, qty, model.getUnitOrderableStock(store.id,p.id,model.getCartUnit(p.id))))}</td><td class="quick-amount" data-line-amount="${p.id}">${(qty > 0 ? amount(p, qty, store.id) : '—')}</td></tr>`;
     }).join('')}`).join('')}</tbody></table></section>`;
   }
   function inventoryDisplay(p, value, kind, storeId) {

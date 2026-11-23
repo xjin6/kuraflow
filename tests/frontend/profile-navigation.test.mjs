@@ -161,15 +161,18 @@ test('ordinary management members keep their personal entry without store staff 
   assert.equal(document.querySelector('.topbar button[data-action="open-own-team"]'), null);
 });
 
-test('store cart retains draft fields and hides the floating shortcut only while its full panel is visible',async t=>{
+test('store cart opens as one mobile sheet, retains draft fields and restores its fixed bar when closed',async t=>{
   const state=makeState();state.products=[{id:'p1',name:'带有长规格名称的订货商品',unit:'袋',category:'冷冻品',stockUnlimited:true}];state.prices={'store-a':{p1:1280}};state.cart={p1:2};state.cartNote='请联系收货人';state.cartDeliveryDate='2026-11-02';
   const person=principal({role:'store',storeId:'store-a'}),{window,document}=await fixture(t,{url:'https://profile.example.test/?view=client',person,initialState:state,now:()=>Date.parse('2026-11-01T10:00:00+09:00')});
   const panel=document.querySelector('.cart-panel'),shortcut=document.querySelector('.mobile-cart-bar');assert.ok(panel);assert.ok(shortcut);
   assert.equal(panel.querySelector('#order-note').value,'请联系收货人');assert.equal(panel.querySelector('#delivery-date').value,'2026-11-02');
   assert.equal(panel.querySelector('.cart-line-amount').textContent,'￥2,560');assert.ok(panel.querySelector('.cart-submit'));assert.equal(panel.querySelector('.cart-hint'),null);
-  panel.getBoundingClientRect=()=>({top:80,bottom:640,height:560});document.querySelector('.topbar').getBoundingClientRect=()=>({bottom:52,height:52});
-  window.dispatchEvent(new window.Event('scroll'));await new Promise(resolve=>window.requestAnimationFrame(resolve));assert.equal(shortcut.hidden,true);
-  panel.getBoundingClientRect=()=>({top:1500,bottom:2060,height:560});window.dispatchEvent(new window.Event('scroll'));await new Promise(resolve=>window.requestAnimationFrame(resolve));assert.equal(shortcut.hidden,false);
+  assert.equal(shortcut.hidden,false);assert.equal(panel.classList.contains('is-mobile-open'),false);
+  click(document,'.mobile-cart-bar [data-action="cart-scroll"]');await until(()=>panel.classList.contains('is-mobile-open'));
+  assert.equal(shortcut.hidden,true);assert.equal(panel.getAttribute('role'),'dialog');assert.equal(document.querySelectorAll('#delivery-date').length,1);assert.equal(document.querySelectorAll('#order-note').length,1);
+  const note=panel.querySelector('#order-note'),date=panel.querySelector('#delivery-date'),quantity=panel.querySelector('[data-cart-input="p1"]');
+  click(document,'.cart-panel [data-action="cart-plus"]');await until(()=>quantity.value==='3');assert.strictEqual(panel.querySelector('#order-note'),note);assert.strictEqual(panel.querySelector('#delivery-date'),date);assert.strictEqual(panel.querySelector('[data-cart-input="p1"]'),quantity);assert.equal(document.querySelector('.quick-order-row [data-cart-input="p1"]').value,'3');
+  click(document,'.cart-panel [data-action="cart-close"]');await until(()=>!panel.classList.contains('is-mobile-open'));assert.equal(panel.classList.contains('is-mobile-open'),false);assert.equal(shortcut.hidden,false);
   assert.equal(panel.querySelector('#order-note').value,'请联系收货人');assert.equal(panel.querySelectorAll('[data-action="remove-cart"]').length,1);
 });
 
@@ -268,7 +271,7 @@ test('historical order and its explicit Back action retain the record day; menu 
 test('store visits normalize expired persisted dates while retaining products and notes',async t=>{
  const state=makeState();state.products=[{id:'p1',name:'测试货品',unit:'袋',category:'冷冻品',stockUnlimited:true}];state.prices={'store-a':{p1:100}};
  const h=await fixture(t,{url:'https://profile.example.test/?view=client&date=2026-10-17',person:principal({role:'store',storeId:'store-a'}),initialState:state,storedDraft:{cart:{p1:2},cartUnits:{p1:'袋'},cartNote:'保留我的备注',cartDeliveryDate:'2026-10-17'},now:()=>Date.parse('2026-11-16T10:00:00+09:00')});
- assert.equal(h.document.querySelector('#delivery-date').value,'2026-11-17');assert.equal(h.document.querySelector('#order-note').value,'保留我的备注');assert.match(h.document.querySelector('.cart-lines').textContent,/× 2/);
+ assert.equal(h.document.querySelector('#delivery-date').value,'2026-11-17');assert.equal(h.document.querySelector('#order-note').value,'保留我的备注');assert.equal(h.document.querySelector('.cart-lines [data-cart-input="p1"]').value,'2');
  const saved=JSON.parse(h.window.localStorage.getItem('kuraflow-draft:tenant-test:person-owner'));assert.equal(saved.cart.p1,2);assert.equal(saved.cartDeliveryDate,'2026-11-17');
 });
 test('store empty checkout advances at the cutoff on focus even when server revision stays unchanged',async t=>{
@@ -295,4 +298,23 @@ test('changing a filter also updates the browser-return snapshot rather than rev
 test('a date deliberately selected after midnight is not overwritten by deferred rollover',async t=>{
  let now=Date.parse('2026-11-16T23:59:00+09:00');const h=await fixture(t,{url:'https://profile.example.test/?page=orders',now:()=>now});
  now=Date.parse('2026-11-17T00:01:00+09:00');const input=h.document.querySelector('#admin-date');input.value='2026-10-17';input.dispatchEvent(new h.window.Event('change',{bubbles:true}));await nextTurn();h.window.dispatchEvent(new h.window.Event('focus'));await nextTurn();await nextTurn();assert.equal(h.document.querySelector('#admin-date').value,'2026-10-17');
+});
+
+
+test('changing an active cart unit confirms before discarding its quantity and cancellation retains the draft',async t=>{
+ const state=makeState();state.products=[{id:'p1',name:'牛骨',unit:'KG',category:'冷冻品',stockUnlimited:true,saleUnits:[{unit:'KG',perBase:1},{unit:'箱',perBase:1/15}]}];state.prices={'store-a':{p1:100}};state.cart={p1:2};state.cartNote='保留备注';
+ const h=await fixture(t,{url:'https://profile.example.test/?view=client',person:principal({role:'store',storeId:'store-a'}),initialState:state});
+ let select=h.document.querySelector('[data-cart-unit]');select.value='箱';select.dispatchEvent(new h.window.Event('change',{bubbles:true}));await until(()=>h.document.querySelector('[data-action="confirm-cart-unit"]'));
+ assert.equal(h.document.querySelector('[data-cart-input="p1"]').value,'2');assert.equal(select.value,'KG');click(h.document,'#overlay-root [data-action="close"]');await until(()=>!h.document.querySelector('#overlay-root .modal'));assert.equal(h.document.querySelector('[data-cart-input="p1"]').value,'2');
+ select=h.document.querySelector('[data-cart-unit]');select.value='箱';select.dispatchEvent(new h.window.Event('change',{bubbles:true}));await until(()=>h.document.querySelector('[data-action="confirm-cart-unit"]'));click(h.document,'[data-action="confirm-cart-unit"]');await until(()=>!h.document.querySelector('#overlay-root .modal')&&h.document.querySelector('[data-cart-input="p1"]').value==='0');assert.equal(h.document.querySelector('[data-cart-unit]').value,'箱');assert.equal(h.document.querySelector('[data-cart-input="p1"]').value,'0');assert.equal(h.document.querySelector('#order-note').value,'保留备注');
+});
+
+test('an open cart refreshes current quotes without replacing the active draft field',async t=>{
+ const state=makeState();state.products=[{id:'p1',name:'商品',unit:'袋',category:'冷冻品',stockUnlimited:true}];state.prices={'store-a':{p1:100}};state.quoteMeta={'store-a':{p1:{taxBasis:'exclusive',taxRate:.08}}};state.cart={p1:2};state.cartNote='保留草稿';
+ const person=principal({role:'store',storeId:'store-a'});let remote=null;
+ const h=await fixture(t,{url:'https://profile.example.test/?view=client',person,initialState:state,requestOverride:route=>route==='/api/state'&&remote?response({principal:person,state:remote,revision:2}):undefined});
+ click(h.document,'.mobile-cart-bar [data-action="cart-scroll"]');await until(()=>h.document.querySelector('.cart-panel.is-mobile-open'));const input=h.document.querySelector('#order-note');input.focus();
+ remote={...state,prices:{'store-a':{p1:150}}};h.window.dispatchEvent(new h.window.Event('focus'));
+ await until(()=>h.document.querySelector('.cart-panel .cart-total strong').textContent==='￥300');
+ assert.strictEqual(h.document.querySelector('#order-note'),input);assert.equal(input.value,'保留草稿');assert.strictEqual(h.document.activeElement,input);assert.match(h.document.querySelector('.cart-line-quote').textContent,/150/);assert.equal(h.document.querySelector('.cart-gross strong').textContent,'￥324');
 });

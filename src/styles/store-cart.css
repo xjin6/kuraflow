@@ -1,0 +1,56 @@
+/* The cart stays a single form: desktop aside, mobile bottom sheet. */
+.ordering-date-action { display:inline-flex;align-items:center;gap:5px;white-space:nowrap;font-size:12px;color:var(--ui-accent); }
+.ordering-date-action .icon svg { width:15px;height:15px; }
+.ordering-date-action .icon:last-child { transform:rotate(90deg); }
+.cart-sheet-backdrop,.cart-sheet-close { display:none; }
+.cart-header-actions { display:flex;align-items:center;gap:12px;flex:none; }
+.cart-header-actions .text-button { padding:4px 0; }
+.cart-panel [hidden] { display:none!important; }
+.client-order-layout .cart-panel .cart-line { grid-template-columns:38px minmax(0,1fr) auto;gap:8px; }
+.cart-line-actions { display:flex;align-items:center;gap:2px; }
+.cart-line-actions .qty-control { display:flex;align-items:center;width:92px;min-width:92px;height:36px;border:0;background:transparent;box-shadow:none;overflow:visible; }
+.cart-line-actions .qty-control button { flex:0 0 27px;width:27px;height:36px;padding:0;background:transparent;border:0;color:var(--ui-accent); }
+.cart-line-actions .qty-control input { width:38px;min-width:0;flex:0 0 38px;height:36px;padding:0;border:0;background:transparent;font-size:14px;text-align:center;appearance:textfield; }
+.cart-line-actions .qty-control input::-webkit-inner-spin-button,.cart-line-actions .qty-control input::-webkit-outer-spin-button { -webkit-appearance:none; }
+.cart-line-actions .qty-control .icon svg { width:14px;height:14px; }
+.cart-line-actions > .icon-button { width:23px;min-width:23px;height:34px;padding:3px;color:var(--ui-muted); }
+.cart-line-actions > .icon-button .icon svg { width:13px;height:13px; }
+.cart-panel .cart-line-meta { gap:3px;flex-direction:column;align-items:flex-start; }
+.cart-panel .cart-line-meta > .cart-line-amount { margin-left:0;font-size:12px; }
+.cart-panel .cart-tax { display:flex;justify-content:space-between;gap:12px;font-size:12px;color:var(--ui-muted);margin-top:9px; }
+.cart-panel .cart-tax strong { font-weight:500;color:var(--ui-text);font-variant-numeric:tabular-nums;text-align:right; }
+.cart-panel .cart-tax.cart-gross { border-top:1px solid var(--ui-border);padding-top:12px;margin-top:12px;color:var(--ui-text);font-size:13px; }
+.cart-panel .cart-gross strong { font-size:18px; }
+.cart-tax-note { font-size:12px;margin:8px 0 0;color:var(--ui-muted); }
+@media(max-width:720px){
+ .store-ordering-shell .page-heading { flex-wrap:nowrap;align-items:center; }
+ .store-ordering-shell .page-heading .heading-copy { min-width:0; }
+ .store-ordering-shell .page-heading .heading-actions { width:auto;flex:none;margin:0; }
+ .store-ordering-shell .ordering-date-action { min-height:34px;padding:4px 0; }
+ .store-ordering-shell .mobile-cart-bar.ordering-cart-bar { position:relative;inset:auto;flex:none;display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;margin:0;padding:12px 14px calc(12px + env(safe-area-inset-bottom));border:0;border-top:1px solid var(--ui-border);border-radius:0;background:var(--ui-surface);box-shadow:0 -3px 12px #30303004;z-index:35;min-height:78px; }
+ .store-ordering-shell .mobile-cart-bar[hidden] { display:none; }
+ .ordering-cart-summary { display:flex;align-items:center;gap:10px;min-width:0;flex:1;border:0;padding:0;background:transparent;text-align:left;font:inherit;color:var(--ui-text); }
+ .ordering-cart-symbol { position:relative;display:grid;place-items:center;flex:none;width:37px;height:40px;color:var(--ui-accent); }
+ .ordering-cart-symbol .icon svg { width:26px;height:26px; }
+ .ordering-cart-symbol b { position:absolute;right:0;top:0;display:grid;place-items:center;min-width:17px;height:17px;padding:1px 3px;border:2px solid var(--ui-surface);background:var(--ui-accent);color:#fff;border-radius:10px;font:500 10px/1 var(--font-ui); }
+ .ordering-cart-labels { display:flex;flex-direction:column;gap:2px;min-width:0; }
+ .ordering-cart-labels > strong { font:550 21px/1.3 var(--font-data);color:var(--ui-text);margin:0;overflow-wrap:anywhere; }
+ .ordering-cart-labels > span { font-size:11px;color:var(--ui-muted); }
+ .ordering-cart-bar > .btn { min-height:42px;height:auto;padding:10px 18px;flex:none; }
+ .store-ordering-shell .client-order-layout .cart-panel { display:none; }
+ .store-ordering-shell .client-order-layout .cart-panel.is-mobile-open { display:flex;flex-direction:column;position:fixed;top:auto;left:0;right:0;bottom:0;width:100%;max-height:86dvh;min-height:420px;margin:0;border:1px solid var(--ui-border);border-bottom:0;border-radius:18px 18px 0 0;background:var(--ui-surface);z-index:1000;box-shadow:0 -8px 30px #1e293322;overflow:hidden; }
+ .store-ordering-shell .cart-sheet-backdrop:not([hidden]) { display:block;position:fixed;inset:0;z-index:999;background:rgba(28,35,33,.3); }
+ .cart-panel.is-mobile-open .cart-sheet-close { display:inline-flex;width:34px;height:34px; }
+ .client-order-layout .cart-panel.is-mobile-open > .cart-header { flex:none;padding:12px 16px;min-height:60px; }
+ .client-order-layout .cart-panel.is-mobile-open .cart-body { min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:0 16px calc(16px + env(safe-area-inset-bottom));gap:16px; }
+ .cart-panel.is-mobile-open .cart-body > .cart-lines { flex:none;max-height:none;min-height:78px;overflow:visible; }
+ .cart-panel.is-mobile-open .cart-body > .cart-empty {min-height:78px;}
+ .cart-panel.is-mobile-open .cart-line-amount {display:none;}
+ .client-order-layout .cart-panel.is-mobile-open .cart-line { grid-template-columns:40px minmax(0,1fr) auto;padding:10px 0; }
+ .cart-line-actions .qty-control { width:98px;min-width:98px;height:40px; }
+ .cart-line-actions .qty-control button { width:29px;flex-basis:29px;height:40px; }
+ .cart-line-actions .qty-control input { width:40px;flex-basis:40px;height:40px;font-size:16px; }
+ .cart-panel .cart-fulfillment .input { font-size:16px; }
+ .category-ordering-mode .quick-order-table .qty-control > input { font-size:16px; }
+}
+@media print { .cart-sheet-backdrop,.ordering-cart-bar,.cart-sheet-close {display:none!important;} .store-ordering-shell .client-order-layout .cart-panel {display:block;position:static;max-height:none;} }

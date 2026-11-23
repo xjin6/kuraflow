@@ -16,6 +16,7 @@ import {createLocalNotifications} from '../features/notifications/local-notifica
 import {isPackingShortage} from '../shared/notification-domain.js';
 import { KitchenModel, money, STORAGE_KEY, isWeightUnit, categories as businessCategories, SALE_UNIT_OPTIONS } from '../shared/data.js';
 import { createBusinessUI } from '../features/catalogue/business-ui.js';
+import {createStoreCartUI} from '../features/orders/store-cart-ui.js';
 import { createStoreUI } from '../features/stores/store-ui.js';
 import {createPreorderUI} from '../features/stores/preorder-ui.js';
 import { initSelectControls, setCalendarDayCountsProvider } from '../ui/ui-controls.js';
@@ -84,7 +85,7 @@ if (clientPortal) {
   };
   restoreClientDraft();
 }
-const ui = { role: initialClient ? 'client' : 'admin', page: initialClient ? (['products','my-orders','my-statements','account','team'].includes(pageParams.get('page'))?pageParams.get('page'):'products') : (['overview','tasks','orders','dispatch','delivery','catalogue','stores','costs','documents','materials','team'].includes(pageParams.get('page')) ? (pageParams.get('page') === 'delivery' ? 'orders' : pageParams.get('page') === 'costs' ? 'catalogue' : pageParams.get('page')) : 'overview'), productTab: pageParams.get('page') === 'costs' || ['costs','pricing'].includes(pageParams.get('tab')) ? 'pricing' : 'inventory', storeTab: pageParams.get('tab') === 'quotes' ? 'quotes' : 'stores', date: todayInTokyo(), status: 'all', query: '', category: '全部商品', catalogueTrash: !initialClient && pageParams.get('recycle') === '1', recycleQuery: '', quoteStore: pageParams.get('store') || model.state.activeStoreId, mobile: false, orderId: !initialClient && ['orders', 'delivery'].includes(pageParams.get('page')) ? pageParams.get('order') : null };
+const ui = { role: initialClient ? 'client' : 'admin', page: initialClient ? (['products','my-orders','my-statements','account','team'].includes(pageParams.get('page'))?pageParams.get('page'):'products') : (['overview','tasks','orders','dispatch','delivery','catalogue','stores','costs','documents','materials','team'].includes(pageParams.get('page')) ? (pageParams.get('page') === 'delivery' ? 'orders' : pageParams.get('page') === 'costs' ? 'catalogue' : pageParams.get('page')) : 'overview'), productTab: pageParams.get('page') === 'costs' || ['costs','pricing'].includes(pageParams.get('tab')) ? 'pricing' : 'inventory', storeTab: pageParams.get('tab') === 'quotes' ? 'quotes' : 'stores', date: todayInTokyo(), status: 'all', query: '', category: '全部商品', catalogueTrash: !initialClient && pageParams.get('recycle') === '1', recycleQuery: '', quoteStore: pageParams.get('store') || model.state.activeStoreId, mobile: false, mobileCartOpen:false, orderId: !initialClient && ['orders', 'delivery'].includes(pageParams.get('page')) ? pageParams.get('order') : null };
 // A date-only URL can be a restored browser tab/bookmark from weeks ago.
 // A specific order remains an intentional historical record, not a default filter.
 if(ui.orderId){const order=model.state.orders.find(order=>order.id===ui.orderId);if(order)ui.date=order.deliveryDate;}
@@ -111,6 +112,7 @@ const icons = {
   arrow: '<path d="M5 12h14m-5-5 5 5-5 5"/>',
   chevron: '<path d="m9 5 7 7-7 7"/>',
   down: '<path d="m6 9 6 6 6-6"/>',
+  bag: '<path d="M6 7h12l1 14H5L6 7Z"/><path d="M9 8V6a3 3 0 0 1 6 0v2"/>',
   calendar: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 11h18"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   list: '<circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/><path d="M9 6h12M9 12h12M9 18h12"/>',
@@ -217,7 +219,7 @@ function shell() {
   const searchingRecycle = ui.role === 'admin' && ui.page === 'catalogue' && ui.catalogueTrash;
   const pending = model.state.orders.filter(o => ['pending', 'packing'].includes(o.stage)).length;
   const store = activeStore();
-  return `<div class="app-shell ${ui.mobile ? 'mobile-open' : ''}">
+  return `<div class="app-shell ${ui.mobile ? 'mobile-open' : ''} ${ui.role==='client'&&ui.page==='products'?'store-ordering-shell':''}">
     <aside class="sidebar"><a class="brand" href="#" data-action="home">${sidebarBrandMarkup(ui.role === 'client' ? 'store' : 'kitchen')}</a>
       ${ui.role === 'admin' ? `<div class="workspace-switch">${(ui.role==='admin'&&isCloud&&principal.accountRole==='owner' ? `<button type="button" class="workspace-avatar workspace-avatar-button" data-action="organization-avatar" ${ta("aria-label", "修改厨房头像")} ${ta("title", "修改厨房头像")}>${organizationPortrait()}</button>` : `<div class="workspace-avatar">${(ui.role === 'admin' ? organizationPortrait() : storeAvatar(store))}</div>`)}<div class="workspace-copy"><strong>${(ui.role === 'admin' ? escape(company.name) : escape(store.name))}</strong></div></div>` : ''}
       <nav class="nav-list without-section-label">${nav.map(([page, ico, label]) => `<button class="nav-item ${ui.page === page ? 'active' : ''}" data-page="${page}"><span class="nav-icon">${icon(ico)}</span><span>${tx(label)}</span>${(page === 'orders' && pending ? `<span class="nav-count">${pending}</span>` : '')}</button>`).join('')}</nav>
@@ -244,6 +246,8 @@ document.addEventListener('kuraflow:language-change',()=>{if(!overlay.firstChild
 function render() {
   if(ui.page==='dispatch'&&!dispatchAllowed()){ui.page='overview';ui.orderId=null;history.replaceState(null,'','?page=overview');}
   const motionBefore = uiMotion.capture();
+  const orderingScroll=[...app.querySelectorAll('.ordering-products-scroll,.ordering-category-nav')].map(node=>({selector:node.classList.contains('ordering-products-scroll')?'.ordering-products-scroll':'.ordering-category-nav',top:node.scrollTop}));
+  const cartScroll=app.querySelector('.cart-panel .cart-body')?.scrollTop||0;
   if (clientPortal) {
     const store = previewClientStore();
     if (!store) { renderClientLogin(); return; }
@@ -254,7 +258,9 @@ function render() {
   const catalogue = ui.role === 'client' ? model.getOrderableProducts(activeStore().id) : model.getProducts();
   if (ui.category !== '全部商品' && !catalogue.some(p => p.category === ui.category)) ui.category = '全部商品';
   setI18nText(document, () => (ui.role === 'admin' ? (model.state.settings?.companyName || t('管理端')) + ' · ' + t('管理工作台') + ' | 倉流' : activeStore().name + t(' · 门店订货 | 倉流')), "title"); app.innerHTML = shell();
-  syncCartSubmission();
+  syncCartSubmission();storeCartUI.sync();
+  for(const saved of orderingScroll){const node=app.querySelector(saved.selector);if(node)node.scrollTop=saved.top;}
+  const cartBody=app.querySelector('.cart-panel .cart-body');if(cartBody)cartBody.scrollTop=cartScroll;
   uiMotion.afterRender([ui.role, ui.page, ui.page === 'catalogue' ? ui.productTab + ':' + ui.catalogueTrash : ui.page === 'stores' ? ui.storeTab : ui.orderId || ''].join(':'), ui.page === 'orders' ? ui.status : '', motionBefore);
   flowUI.sync();
   schedulePageContext();
@@ -265,12 +271,7 @@ function schedulePageContext() {
   pageContextFrame = requestAnimationFrame(() => {
     pageContextFrame = 0;
     const cart = app.querySelector('.cart-panel'), mobileCart = app.querySelector('.mobile-cart-bar');
-    if (cart && mobileCart) {
-      const rect = cart.getBoundingClientRect();
-      const viewportHeight = window.visualViewport?.height || window.innerHeight;
-      const headerBottom = app.querySelector('.topbar')?.getBoundingClientRect().bottom || 0;
-      mobileCart.hidden = rect.top < viewportHeight - 80 && rect.bottom > headerBottom;
-    }
+    if (cart && mobileCart) storeCartUI.sync();
     const summary = app.querySelector('.order-detail-summary'), bar = app.querySelector('.order-context-bar');
     if (!summary || !bar) return;
     const rect = summary.getBoundingClientRect(), top = (app.querySelector('.topbar')?.getBoundingClientRect().bottom || 0) + 8;
@@ -281,7 +282,7 @@ function schedulePageContext() {
 window.addEventListener('scroll', schedulePageContext, { passive: true });
 window.addEventListener('resize', schedulePageContext);
 function hasLocalDraftEditor() {
-  return Boolean(overlay.firstChild || document.querySelector('.inventory-editor, .quote-entry, [data-packing-saving]') || [...document.querySelectorAll('.inline-editor-feedback')].some(el => el.textContent === t("未保存")));
+  return Boolean(ui.mobileCartOpen || overlay.firstChild || document.querySelector('.inventory-editor, .quote-entry, [data-packing-saving]') || [...document.querySelectorAll('.inline-editor-feedback')].some(el => el.textContent === t("未保存")));
 }
 function refreshLocalWhenReady() {
   if (!isCloud && ui.localRefreshPending && !hasLocalDraftEditor()) render();
@@ -331,28 +332,9 @@ function ordersPage() {
 function storesPage() { return storeUI.storesPage(); }
 function clientStoreSelect() { return ''; }
 function qtyControl(id, qty, max) { const p = {...model.getProduct(id),unit:model.getCartUnit(id)}; return `<div class="qty-control"><button data-action="cart-minus" data-id="${id}" ${ta("aria-label", "减少{0}数量", [escape(p.name)])} ${qty <= 0 ? 'disabled' : ''}>${icon('minus')}</button><input type="number" min="0" ${max === null ? '' : 'max="' + max + '"'} step="${isWeightUnit(p.unit) ? '0.001' : '1'}" value="${qty}" data-cart-input="${id}" ${ta("aria-label", "{0}订购数量（{1}）", [escape(p.name), escape(p.unit)])}><button data-action="cart-plus" data-id="${id}" ${ta("aria-label", "增加{0}数量", [escape(p.name)])} ${max !== null && qty >= max ? 'disabled' : ''}>${icon('plus')}</button></div>`; }
-function mobileCartBar() { return cartItems().length ? `<div class="mobile-cart-bar"><div><span>${tx("{0} 种商品 · 商品金额", [cartItems().length])}</span><strong>${money(cartTotal())}</strong></div>${button(tx("查看订货单"), 'cart-scroll', 'primary', '', 'arrow')}</div>` : ''; }
-function cartPanel() {
-  const items = cartItems();
-  const earliest = earliestStoreDeliveryDate();
-  const date = model.state.cartDeliveryDate || earliest;
-  return `<aside class="cart-panel section-card" aria-labelledby="cart-title">
-    <div class="section-header cart-header"><h2 id="cart-title" class="section-title">${tx("我的订货单")}<span class="counter">${items.length}</span></h2>${(items.length ? `<button class="text-button" data-action="clear-cart">${tx("清空")}</button>` : '')}</div>
-    <div class="cart-body">
-      ${(items.length ? `<div class="cart-lines">${items.map(i => `<div class="cart-line">
-        ${(i.product.image ? `<button type="button" class="cart-product-visual product-image-button" data-action="price-info" data-id="${escape(i.product.id)}" aria-haspopup="dialog" ${ta("aria-label", "查看{0}的商品详情", [escape(i.product.name)])}><img src="${escape(i.product.image)}" alt="" loading="lazy"></button>` : `<span class="cart-product-visual cart-product-placeholder" aria-hidden="true">${icon('box')}</span>`)}
-        <div class="cart-line-details"><strong>${escape(i.product.name)}</strong><div class="cart-line-meta"><span>${money(i.price)} / ${tx(i.unit)} × ${i.qty}</span><strong class="cart-line-amount">${money(i.qty * i.price)}</strong></div></div>
-        <button class="icon-button" data-action="remove-cart" data-id="${i.product.id}" ${ta("aria-label", "移除{0}", [escape(i.product.name)])}>${icon('close')}</button>
-      </div>`).join('')}</div>` : `<div class="cart-empty">${icon('box')}<strong>${tx("尚未选择商品")}</strong><p>${tx("点击商品旁的 + 开始订货")}</p></div>`)}
-      <div class="cart-fulfillment">
-        <div class="field"><label for="delivery-date">${tx("期望配送日期")}</label><input class="input" type="date" id="delivery-date" required min="${earliest}" value="${escape(date)}"><small class="store-order-cutoff-note">${tx('配送日当天东京时间 04:00 截单。')}</small></div>
-        <div class="field"><label class="cart-field-label" for="order-note"><span>${tx("配送备注")}</span><small>${tx("选填")}</small></label><textarea class="input" id="order-note" rows="2" ${ta("placeholder", "例如：请在午市前送达")}>${escape((model.state.cartNote || ''))}</textarea></div>
-      </div>
-      <div class="cart-summary"><div class="cart-total"><span>${tx("商品小计")}</span><strong>${money(cartTotal())}</strong></div></div>
-      ${button(tx("提交订货单"), 'submit-order', 'primary cart-submit', items.length ? '' : 'disabled', 'arrow')}
-    </div>
-  </aside>`;
-}
+function mobileCartBar() { return storeCartUI.bar(); }
+function cartPanel() { return storeCartUI.panel(); }
+function clientOrderingActions() { return storeCartUI.heading(); }
 const cartDisabledStates = new WeakMap();
 const cartMutationControls = '[data-cart-input], [data-cart-unit], #delivery-date, #order-note, #client-store, [data-action="cart-plus"], [data-action="cart-minus"], [data-action="remove-cart"], [data-action="clear-cart"], [data-action="submit-order"]';
 function syncCartSubmission() {
@@ -412,7 +394,7 @@ let previousFocus;
 function openOverlay(content) {
   previousFocus = previousFocus || document.activeElement;
   accountsUI?.onOverlayClose?.();
-  overlay.innerHTML = content;
+  overlay.innerHTML = content;storeCartUI.sync();
   document.body.style.overflow = 'hidden';
   if (overlay.querySelector('.document-detail')) overlay.querySelector('.modal').classList.add('modal-wide');
   requestAnimationFrame(() => overlay.querySelector('input:not([type="hidden"]):not([hidden]), textarea, button:not([hidden])')?.focus({ preventScroll: true }));
@@ -421,7 +403,7 @@ function closeOverlay() {
   accountsUI?.onOverlayClose?.();
   overlay.innerHTML = '';
   storeUI?.dispose?.();
-  document.body.style.overflow = '';
+  document.body.style.overflow = '';storeCartUI.sync();
   if (previousFocus?.isConnected) previousFocus.focus({ preventScroll:true });
   previousFocus = null;
 }
@@ -543,16 +525,8 @@ function setCart(id, quantity, fullRender = true) {
   model.save();
   if (fullRender) render();
   else {
-    const input = app.querySelector('[data-cart-input="' + id + '"]');
-    const control = input?.closest('.qty-control');
-    if (control) { control.querySelector('[data-action="cart-minus"]').disabled = q === 0; control.querySelector('[data-action="cart-plus"]').disabled = stock !== null && q >= stock; }
-    const amountCell = app.querySelector('[data-line-amount="' + id + '"]');
-    if (amountCell) amountCell.textContent = q > 0 ? money(Math.round(q * model.getUnitQuote(activeStore().id,id,model.getCartUnit(id)).price * 100) / 100) : '—';
-    const cart = app.querySelector('.cart-panel');
-    if (cart) cart.outerHTML = cartPanel();
-    const bar = app.querySelector('.mobile-cart-bar');
-    if (bar) bar.outerHTML = mobileCartBar(); else app.querySelector('.client-order-layout')?.insertAdjacentHTML('afterend', mobileCartBar());
-    schedulePageContext();
+    app.querySelectorAll('[data-line-amount]').forEach(cell=>{if(cell.dataset.lineAmount===id)cell.textContent=q>0?money(Math.round(q*model.getUnitQuote(activeStore().id,id,model.getCartUnit(id)).price*100)/100):'—';});
+    storeCartUI.refresh();schedulePageContext();
   }
 }
 function nav(page, tab = '', {preserveDate=false}={}) {
@@ -570,7 +544,7 @@ function nav(page, tab = '', {preserveDate=false}={}) {
   if (page === 'documents' && tab !== 'store-settlement') { ui.settlementStore=''; ui.settlementDemo=false; }
   const section = page === 'catalogue' ? ui.productTab : page === 'stores' ? ui.storeTab : '';
   history.replaceState(null, '', ui.role === 'client' ? '?view=client&page=' + page : '?page=' + page + (section ? '&tab=' + section : '') + (page === 'stores' && ui.storeTab === 'quotes' && ui.quoteStore ? '&store=' + encodeURIComponent(ui.quoteStore) : ''));
-  closeOverlay(); ui.orderId = null; ui.page = page; ui.query = ''; ui.catalogueTrash = false; ui.recycleQuery = ''; ui.status = 'all'; ui.mobile = false; ui.category = '全部商品'; if(page === 'overview') overviewUI.saveURL(); if(page === 'tasks') tasksUI.saveURL(); render(); window.scrollTo({ top: 0 });
+  storeCartUI.close();closeOverlay(); ui.orderId = null; ui.page = page; ui.query = ''; ui.catalogueTrash = false; ui.recycleQuery = ''; ui.status = 'all'; ui.mobile = false; ui.category = '全部商品'; if(page === 'overview') overviewUI.saveURL(); if(page === 'tasks') tasksUI.saveURL(); render(); window.scrollTo({ top: 0 });
 }
 function switchStore(id) {
   if (!model.getStore(id) || (ui.role === 'client' && id !== (isCloud ? principal.storeId : previewClientStore()?.id))) throw new Error('无法访问此门店。');
@@ -770,7 +744,13 @@ async function runAction(action, el) {
   if (action === 'home') return nav(ui.role === 'admin' ? 'overview' : 'products');
   if (action === 'view-orders') return nav('orders');
   if (action === 'client-products') return nav('products');
-  if (action === 'cart-scroll') return document.querySelector('.cart-panel')?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'start' });
+  if (action === 'cart-scroll' || action==='cart-date') return storeCartUI.open(action==='cart-date');
+  if (action==='cart-close') {storeCartUI.close();refreshLocalWhenReady();return;}
+  if (action==='confirm-cart-unit') {
+    if(ui.cartSubmitting)return;
+    if(model.getUnitQuote(activeStore().id,id,el.dataset.unit).price===null)throw new Error('该商品尚待报价确认。');
+    model.setCartUnit(id,el.dataset.unit);closeOverlay();render();return;
+  }
   if (action === 'mobile-menu') { ui.mobile = !ui.mobile; app.querySelector('.app-shell')?.classList.toggle('mobile-open', ui.mobile); return; }
   if (action === 'mobile-close') { ui.mobile = false; app.querySelector('.app-shell')?.classList.remove('mobile-open'); return; }
   if (action === 'close' || action === 'overlay-close') { closeOverlay(); refreshLocalWhenReady(); return; }
@@ -780,9 +760,9 @@ async function runAction(action, el) {
   if (action === 'order-list') return returnOrderList();
   if (action === 'export') return exportOrders();
   if (action === 'notifications') return notificationsModal();
-  if (action === 'cart-plus' || action === 'cart-minus') return setCart(id, Math.max(0, Math.round(((model.state.cart[id] || 0) + (action === 'cart-plus' ? 1 : -1)) * 1000) / 1000));
-  if (action === 'remove-cart') return setCart(id, 0);
-  if (action === 'clear-cart') { if(ui.cartSubmitting)return;model.state.cart = {}; model.save(); return render(); }
+  if (action === 'cart-plus' || action === 'cart-minus') return setCart(id, Math.max(0, Math.round(((model.state.cart[id] || 0) + (action === 'cart-plus' ? 1 : -1)) * 1000) / 1000),false);
+  if (action === 'remove-cart') return setCart(id, 0,false);
+  if (action === 'clear-cart') { if(ui.cartSubmitting)return;model.state.cart = {}; model.save();storeCartUI.refresh();return; }
   if (action === 'submit-order') {
     if (ui.cartSubmitting) return;
     for (const input of app.querySelectorAll('[data-cart-input]')) {
@@ -941,16 +921,17 @@ document.addEventListener('change', async event => {
     if (input.id === 'admin-date') { if (storeDeliveryDeadline(input.value)===null) throw new Error('请选择配送日期。'); ui.date = input.value; manualOrderDateDay=todayInTokyo(); saveDateSelection(ui.date);render(); }
     if (input.id === 'quote-store') { ui.quoteStore = input.value; if (ui.page === 'stores') history.replaceState(null, '', '?page=stores&tab=quotes&store=' + encodeURIComponent(input.value)); render(); }
     if (input.dataset.cartUnit) {
-      const hadQty = model.state.cart[input.dataset.cartUnit] > 0;
-      model.setCartUnit(input.dataset.cartUnit,input.value);
-      render();
-      if (hadQty) toast('已切换购买单位，原数量已清空，请重新填写。');
+      const id=input.dataset.cartUnit,prior=model.getCartUnit(id),next=input.value,quantity=model.state.cart[id]||0;
+      if(next!==prior&&quantity>0){
+        input.value=prior;for(const option of input.options)option.toggleAttribute('selected',option.value===prior);
+        modal(tx('切换购买单位'),`<p class="modal-intro">${tx('{0}已选 {1} {2}。改用 {3} 后，需要重新填写数量。',[escape(model.getProduct(id).name),quantity,mp(prior),mp(next)])}</p>`,button(tx('取消'),'close','secondary')+button(tx('切换单位'),'confirm-cart-unit','primary',`data-id="${escape(id)}" data-unit="${escape(next)}"`));
+      }else{model.setCartUnit(id,next);render();}
     }
     if (input.id === 'client-store') switchStore(input.value);
     if (input.dataset.cartInput) setCart(input.dataset.cartInput, input.value, false);
     if (input.id === 'quote-tax-basis' && input.value === 'unspecified') document.querySelector('[name="taxRate"]').value = '';
     if (input.id === 'catalogue-file') { const file = input.files[0]; if (file) { if (file.size > 1000000) throw new Error('请使用小于 1 MB 的 CSV 文件。'); document.querySelector('#csv-text').value = await file.text(); } }
-    if (input.id === 'delivery-date') { model.state.cartDeliveryDate = input.value; model.save(); }
+    if (input.id === 'delivery-date') { model.state.cartDeliveryDate = input.value; model.save();storeCartUI.refresh(); }
     // Search rendering is debounced in the input handler; rendering from a
     // change/blur event would re-enter innerHTML while old inputs are removed.
   } catch (error) { toast(error.message, 'error'); if (input.dataset.cartInput) render(); }
@@ -983,6 +964,7 @@ document.addEventListener('input', async event => {
 });
 document.addEventListener('keydown', event => {
   if (event.isComposing || event.keyCode === 229) return;
+  if(storeCartUI.handleKeydown(event))return;
   if (event.key === 'Escape') { closeOverlay(); refreshLocalWhenReady(); if (ui.mobile) { ui.mobile = false; app.querySelector('.app-shell')?.classList.remove('mobile-open'); } }
   if (event.key === 'Enter' && event.target.id === 'global-search') {
     event.preventDefault();
@@ -1086,7 +1068,8 @@ window.addEventListener('storage', event => {
 const pricingUI = createPricingUI({costFor:p=>businessUI.productCost(p),model,ui,escape,icon,button,money,modal,closeOverlay,render,toast,managementHeading,nav});
 const preorderUI=createPreorderUI({model,ui,principal:principal||{role:'admin',accountRole:'owner'},escape,money,button,icon,modal,closeOverlay,render,toast,nav});
 const storeUI = createStoreUI({pricingPicker:store=>pricingUI.picker(store), model, ui, isCloud, personalAccounts:Boolean(principal?.accountRole), canManageAccounts:principal?.accountRole==='owner', escape, icon, button, titleHeading, managementTabs, managementHeading, modal, storeAvatar, closeOverlay, render, toast });
-const businessUI = createBusinessUI({pricingSelector:store=>pricingUI.selector(store),pricingPicker:store=>pricingUI.picker(store), isCloud, model, ui, money, escape, icon, button, titleHeading, managementTabs, managementHeading, clientStoreSelect, cartPanel, qtyControl, cartTotal, cartItems, mobileCartBar, emptyState, modal, closeOverlay, activeStore, clientStoreHeader, statCard, render, nav, toast });
+const storeCartUI=createStoreCartUI({app,model,ui,escape,money,icon,button,activeStore,cartItems,cartTotal,qtyControl,syncSubmission:syncCartSubmission,hasOverlay:()=>Boolean(overlay.firstChild)});
+const businessUI = createBusinessUI({clientOrderingActions,pricingSelector:store=>pricingUI.selector(store),pricingPicker:store=>pricingUI.picker(store), isCloud, model, ui, money, escape, icon, button, titleHeading, managementTabs, managementHeading, clientStoreSelect, cartPanel, qtyControl, cartTotal, cartItems, mobileCartBar, emptyState, modal, closeOverlay, activeStore, clientStoreHeader, statCard, render, nav, toast });
 const settlementUI = createSettlementUI({ model, ui, escape, money, icon, button, modal, closeOverlay, activeStore, storeAvatar, company, statCard, emptyState, render, nav, toast, download,
   getDocumentProfile:isCloud?()=>cloudRequest('/api/document-profile'):()=>({issuer:{...(model.state.settings?.issuer||{})},version:model.state.settings?.issuerVersion||0}),
   saveDocumentProfile:async body=>{
@@ -1206,7 +1189,8 @@ if (isCloud) {
     try {
       if (await model.refresh()) {
         syncClientIdentity(); syncNotificationBadge();
-        if (app.contains(document.activeElement) && document.activeElement?.matches('input, textarea, select, .ui-select-trigger')) ui.cloudRefreshPending = true;
+        if(ui.role==='client'&&ui.page==='products'&&ui.mobileCartOpen){storeCartUI.refresh();ui.cloudRefreshPending=true;}
+        else if (app.contains(document.activeElement) && document.activeElement?.matches('input, textarea, select, .ui-select-trigger')) ui.cloudRefreshPending = true;
         else if (ui.orderId) updatePacking(ui.orderId, true); else render();
       }
       const status = document.querySelector('#cloud-sync-status');

@@ -2451,5 +2451,18 @@ export default {
   "完整 PDF 文件已保留": "The complete PDF file is retained",
   "分享中…": "Sharing…",
   "分享未完成，请重试或保存 PDF 后发送。": "Sharing did not complete. Retry or save the PDF and then send it.",
-  "PDF 保存未完成，请重试。": "The PDF was not saved. Please retry."
+  "PDF 保存未完成，请重试。": "The PDF was not saved. Please retry.",
+  "商品分类": "Product categories",
+  "可订购商品": "Available products",
+  "搜索结果": "Search results",
+  "切换购买单位": "Change order unit",
+  "{0}已选 {1} {2}。改用 {3} 后，需要重新填写数量。": "{0}: {1} {2} selected. After switching to {3}, enter the quantity again.",
+  "切换单位": "Change unit",
+  "选择配送日期": "Choose delivery date",
+  "配送 {0}": "Delivery {0}",
+  "已选 {0} 项 · 商品小计": "{0} items · Goods subtotal",
+  "去核对": "Review",
+  "含税商品金额": "Goods total incl. tax",
+  "部分商品税率待确认": "Tax rates for some items are unconfirmed",
+  "关闭订货单": "Close order sheet"
 };

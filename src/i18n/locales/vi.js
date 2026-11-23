@@ -2451,5 +2451,18 @@ export default {
   "完整 PDF 文件已保留": "Tệp PDF đầy đủ vẫn được giữ lại",
   "分享中…": "Đang chia sẻ…",
   "分享未完成，请重试或保存 PDF 后发送。": "Chưa chia sẻ xong. Hãy thử lại hoặc lưu PDF rồi gửi.",
-  "PDF 保存未完成，请重试。": "Chưa lưu được PDF. Vui lòng thử lại."
+  "PDF 保存未完成，请重试。": "Chưa lưu được PDF. Vui lòng thử lại.",
+  "商品分类": "Danh mục sản phẩm",
+  "可订购商品": "Sản phẩm có thể đặt",
+  "搜索结果": "Kết quả tìm kiếm",
+  "切换购买单位": "Đổi đơn vị đặt hàng",
+  "{0}已选 {1} {2}。改用 {3} 后，需要重新填写数量。": "Đã chọn {1} {2} cho {0}. Sau khi đổi sang {3}, cần nhập lại số lượng.",
+  "切换单位": "Đổi đơn vị",
+  "选择配送日期": "Chọn ngày giao hàng",
+  "配送 {0}": "Giao {0}",
+  "已选 {0} 项 · 商品小计": "Đã chọn {0} mặt hàng · Tiền hàng",
+  "去核对": "Kiểm tra",
+  "含税商品金额": "Tổng tiền hàng có thuế",
+  "部分商品税率待确认": "Thuế suất của một số mặt hàng chưa được xác nhận",
+  "关闭订货单": "Đóng phiếu đặt hàng"
 };
