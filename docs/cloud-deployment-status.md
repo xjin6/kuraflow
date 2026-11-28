@@ -6,7 +6,7 @@
 
 多语言功能已发布，说明见 [multilingual-preview.md](multilingual-preview.md)。
 
-当前发布版本：`f95d10bc-7990-4d23-8a21-3f7fea049be7`，2026-11-28 20:50:05（北京时间）发布。
+当前发布版本：`bdef80b2-5bee-4b9b-8a93-d930ea060d16`，2026-11-28 21:00:33（北京时间）发布。
 
 正式网址：<https://kuraflow-kitchen.xjin-general.workers.dev>
 
@@ -28,10 +28,11 @@
 
 - 用户明确授权上线。门店端手机「我要订货」处于「全部商品」且没有搜索词时，右侧全量商品自然滚动会同步更新左侧当前可视分类；分类标题越过右侧顶部观察线后切换高亮，回到顶部恢复「全部商品」，到达底部确保最后一类高亮。当前分类超出左栏时只调整左栏自身滚动位置，不带动右侧商品或页面。
 - 自动跟随仅更新视觉 `.active` 与 `aria-current="location"`；实际 `ui.category`、URL、商品 DOM、购物车、数量输入焦点和商品总数保持不变，`aria-pressed` 继续表达真实过滤条件。主动点击具体分类仍真正过滤并从顶部开始；搜索期间暂停跟随。快速滚动按最后一帧生效，旧 DOM／旧回调不能覆盖新页面，普通重绘在恢复右侧 `scrollTop` 后立即重新计算高亮。
-- 新增的分类标题原始值锚点不依赖翻译文本。16 项分类点货专项及完整前端 465 项回归通过，ESLint、四语词典各 2490 键和正式构建通过。Worker bundle 与上一版本字节完全一致，D1、KV、Queue／DLQ、Cron、三项 Secret 及远端迁移状态保持。
-- 公开资源总数仍为 352；相对上一正式冻结包仅 `index.html`、入口 chunk 和主业务 chunk 三项内容变化。发布后 49 项核心资源及本轮 7 项入口／Scroll-spy／Manifest／Service Worker 资源与冻结包 SHA-256 一致，新业务 chunk 包含 `categorySpyBound` 与 `data-ordering-category`；三端入口、健康及权限端点正常，生产业务写入为 0。
-- 发布前后完整 D1 SQL 均已导出并在本地 SQLite 通过完整性和外键检查；租户 core／revision 及商品、订单、组织、账号、功能等稳定表数量没有变化，已有 1 条正常 Push 订阅保持。Time Travel bookmark 接口返回 Cloudflare 内部错误 `7500`，以完整 SQL 备份作为恢复依据。
-- 最终版本 `f95d10bc-7990-4d23-8a21-3f7fea049be7` 已承载 100% 流量；上一版本与代码回滚点为 `cb8b03ac-8d12-482c-ba61-5495ca72f3e8`。冻结源码、构建、发布前后 SQL、部署与验证回执位于 `private-deploy/releases/2026-11-28T12-46-35-204Z/`。
+- 新增的分类标题原始值锚点不依赖翻译文本。合并 GitHub 同期的手机订货单稳定化后，弹层会等待进入动画结束再打开日期控件或恢复焦点，并保留共享手机侧栏动效。26 项分类／订货单／手机壳专项及完整前端 465 项回归通过，ESLint、四语词典各 2490 键和正式构建通过。
+- Worker bundle 与上一版本字节完全一致，SHA-256 为 `90913dfdab451c3be6b9b477fc767908eefce4ff5c68a76d81a686bbb24e5aa6`；D1、KV、Queue／DLQ、Cron、三项 Secret 及远端迁移状态保持。公开资源总数仍为 352，Cloudflare 只上传了更新后的 `index.html`、入口 chunk 和主业务 chunk 三项资产。
+- 发布后 59 项核心、Manifest 及三端品牌图标资源与最终冻结包 SHA-256 一致；正式主业务 chunk 同时包含 `categorySpyBound`、`data-ordering-category` 和弹层动画完成等待逻辑。三端入口均返回 200，健康端点 ready，匿名业务状态与 Push 配置端点保持 401。
+- 首次分类联动发布前后完整 D1 SQL 已导出并通过本地完整性及外键检查；最终合并版本发布前后再次只读核对，租户 2、商品 220、订单 41、组织 2、员工账号 70、端口功能配置 2、Push 订阅 1 均保持一致，两次查询均为 0 写入。最终发布没有执行迁移、种子导入或生产业务写入。
+- 最终版本 `bdef80b2-5bee-4b9b-8a93-d930ea060d16` 已承载 100% 流量，上一线上版本为 `f95d10bc-7990-4d23-8a21-3f7fea049be7`，更早的稳定代码回滚点为 `cb8b03ac-8d12-482c-ba61-5495ca72f3e8`。最终冻结源码与构建位于 `private-deploy/releases/2026-11-28T12-58-24-759Z/`；对应源码提交 `5dd6c221f79bf80fd97d0517e41a1bc7ef81887f` 已同步 GitHub `main`。
 
 ## 2026-11-28 Web Push 系统通知发布
 
