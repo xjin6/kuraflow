@@ -379,7 +379,16 @@ async function authEndpoint(request,env,path,config) {
   const db=env.DB;
   if(path==='/api/accounts/session'&&request.method==='GET'){const current=await getIdentity(request,env);return json({authenticated:!!current,principal:current});}
   if(request.method!=='POST')fail('请求方式不正确。',405);const body=await readMutation(request,config.origin);
-  if(path==='/api/accounts/logout'){const token=readCookie(request,config);if(token)await db.prepare('DELETE FROM account_sessions WHERE hash=?').bind(await hashToken(token)).run();return json({ok:true},200,{'Set-Cookie':cookie(config,'',0)});}
+  if(path==='/api/accounts/logout'){
+    const token=readCookie(request,config);
+    if(token){const sessionHash=await hashToken(token);await db.batch([
+      // Remove only this browser session's endpoints. Other signed-in devices
+      // keep their own subscriptions and continue receiving notifications.
+      db.prepare('DELETE FROM push_subscriptions WHERE session_hash=?').bind(sessionHash),
+      db.prepare('DELETE FROM account_sessions WHERE hash=?').bind(sessionHash),
+    ]);}
+    return json({ok:true},200,{'Set-Cookie':cookie(config,'',0)});
+  }
   await rateLimit(request,env,config.local);
   if(path==='/api/accounts/platform-login') {
     const key=typeof body.key==='string'?body.key.trim():'';if(key.length<64||key.length>256)fail('平台密钥不正确。',401);

@@ -1,7 +1,7 @@
 import {t, tx, ta, me, setI18nText, getLocale, translatedError} from "../../i18n/index.js";
 import {PACKING_SHORTFALL_BODY_KEY} from '../../shared/notification-domain.js';
-export function createNotificationsUI({list,markRead,modal,button,icon,escape:esc,includeDemo=()=>false,onCount=()=>{},onNavigate=()=>{},enabled=()=>true}={}) {
-  let filter='unread',items=[],unreadCount=0,latestId=0,nextCursor=null,hasMore=false,loading=false,working=false,error='',sequence=0,destroyed=false,flight=null;
+export function createNotificationsUI({list,markRead,modal,button,icon,escape:esc,includeDemo=()=>false,onCount=()=>{},onNavigate=()=>{},enabled=()=>true,push=null}={}) {
+  let filter='unread',items=[],unreadCount=0,latestId=0,nextCursor=null,hasMore=false,loading=false,working=false,error='',sequence=0,destroyed=false,flight=null,pushChecked=false,pushWorking=false,pushError='';
   const listeners=new AbortController();
   const root=()=>document.getElementById('notification-center');
   const safeId=value=>Number.isSafeInteger(Number(value))&&Number(value)>0;
@@ -18,9 +18,25 @@ export function createNotificationsUI({list,markRead,modal,button,icon,escape:es
     return labels.map((label,index)=>{const rows=items.filter(item=>priority(item)===index).sort((a,b)=>b.id-a.id);return rows.length?`<section class="notification-group" data-notification-priority="${index}"><h3>${tx(label)} <span>${rows.length}</span></h3><ol>${rows.map(item=>eventHTML(item)).join('')}</ol></section>`:'';}).join('');
   }
   function eventHTML(item){return `<li class="notification-event ${priority(item)===0?'is-priority':''} ${item.read?'':'is-unread'}" data-notification-id="${item.id}"><span class="notification-event-icon ${/shortage|issue/.test(item.kind)?'has-issue':''}" aria-hidden="true">${icon(eventIcon(item))}</span><div class="notification-event-content"><div class="notification-event-heading"><strong>${eventTitle(item)}</strong>${(item.read ? '' : `<span class="notification-unread-dot" ${ta("aria-label", "未读")}></span>`)}</div>${item.storeName?`<p class="notification-store-name">${esc(item.storeName)}</p>`:''}${(item.body||structuredBodyKeys.has(item.bodyKey) ? `<p>${eventBody(item)}</p>` : '')}<div class="notification-event-meta"><time datetime="${esc(item.createdAt||'')}">${esc(stamp(item.createdAt))}</time>${(item.actorName ? `<span>${esc(item.actorName)}</span>` : '')}${(item.isDemo ? `<span>${tx("演示")}</span>` : '')}${(item.currentStatus?.label ? `<span class="notification-event-state ${item.currentStatus.resolved?'is-resolved':''}">${tx(item.currentStatus.label)}</span>` : '')}</div><div class="notification-event-actions">${button(t(priority(item)===0&&item.kind==='order_submitted'?'处理订单':targetLabels[item.targetType]),'notification-open','ghost',`data-notification="${item.id}"`,'arrow')}${(!item.read ? `<button type="button" class="text-button" data-action="notification-read" data-notification="${item.id}" ${working?'disabled':''}>${tx("标为已读")}</button>` : '')}</div></div></li>`;}
+  function pushPanel(){
+    if(!push)return '';
+    const state=push.getState(),busy=pushWorking||state.loading;
+    let message='正在检查系统通知…',action='';
+    if(pushChecked&&!busy){
+      if(state.capability==='ios-home-screen-required')message='iPhone 上请先将倉流添加到主屏幕，再从主屏幕打开并开启通知。';
+      else if(state.capability!=='available')message='此浏览器暂不支持系统通知。';
+      else if(state.permission==='denied')message='系统通知已被浏览器关闭，请在系统设置中允许。';
+      else if(state.subscribed){message='系统通知已开启；锁屏是否显示由系统设置决定。';action=`<button type="button" class="text-button" data-action="notification-push-disable">${tx('关闭系统通知')}</button>`;}
+      else if(!state.configured)message='系统通知尚未配置，请联系平台。';
+      else if(state.enabled){message='开启后，锁屏与通知中心也能收到提醒。';action=`<button type="button" class="text-button" data-action="notification-push-enable">${tx('开启系统通知')}</button>`;}
+      else message='通知功能尚未开启。';
+    }
+    const failure=pushError||state.error;
+    return `<section class="system-notification-setting" aria-live="polite"><span class="system-notification-icon" aria-hidden="true">${icon('bell')}</span><div><strong>${tx('系统通知')}</strong><p>${esc(translatedError(failure||message))}</p></div>${action}</section>`;
+  }
   function content() {
     if(!enabled())return `<div class="notifications-empty">${icon('bell')}<strong>${tx('通知功能尚未开启。')}</strong></div>`;
-    return `<div class="notifications-toolbar"><div class="tabs" role="tablist" ${ta("aria-label", "通知筛选")}>${[['unread','未读'],['all','全部']].map(([key,label])=>`<button type="button" class="tab ${filter===key?'active':''}" role="tab" aria-selected="${filter===key}" data-action="notification-filter" data-filter="${key}">${tx(label)}${(key==='unread' ? ` <span>${unreadCount}</span>` : '')}</button>`).join('')}</div><button type="button" class="text-button" data-action="notification-read-all" ${working||!unreadCount||!latestId?'disabled':''}>${tx("全部标为已读")}</button></div>${(error ? `<div class="notifications-error" role="alert"><span>${esc(translatedError(error))}</span><button type="button" class="text-button" data-action="notification-refresh">${tx("重试")}</button></div>` : '')}<div class="notifications-event-list" aria-busy="${loading}">${(items.length ? eventSections() : `<div class="notifications-empty">${icon(loading?'refresh':'bell')}<strong>${(loading ? tx("正在读取通知") : (error ? tx("暂时无法读取通知") : (filter==='unread' ? tx("暂无未读通知") : tx("暂无通知"))))}</strong>${(!loading&&!error&&filter==='unread' ? `<button type="button" class="text-button" data-action="notification-filter" data-filter="all">${tx("查看全部通知")}</button>` : '')}</div>`)}</div>${(hasMore ? `<button type="button" class="notifications-more text-button" data-action="notification-more" ${loading?'disabled':''}>${(loading ? tx("正在读取…") : tx("加载更多"))}</button>` : '')}`;
+    return `${pushPanel()}<div class="notifications-toolbar"><div class="tabs" role="tablist" ${ta("aria-label", "通知筛选")}>${[['unread','未读'],['all','全部']].map(([key,label])=>`<button type="button" class="tab ${filter===key?'active':''}" role="tab" aria-selected="${filter===key}" data-action="notification-filter" data-filter="${key}">${tx(label)}${(key==='unread' ? ` <span>${unreadCount}</span>` : '')}</button>`).join('')}</div><button type="button" class="text-button" data-action="notification-read-all" ${working||!unreadCount||!latestId?'disabled':''}>${tx("全部标为已读")}</button></div>${(error ? `<div class="notifications-error" role="alert"><span>${esc(translatedError(error))}</span><button type="button" class="text-button" data-action="notification-refresh">${tx("重试")}</button></div>` : '')}<div class="notifications-event-list" aria-busy="${loading}">${(items.length ? eventSections() : `<div class="notifications-empty">${icon(loading?'refresh':'bell')}<strong>${(loading ? tx("正在读取通知") : (error ? tx("暂时无法读取通知") : (filter==='unread' ? tx("暂无未读通知") : tx("暂无通知"))))}</strong>${(!loading&&!error&&filter==='unread' ? `<button type="button" class="text-button" data-action="notification-filter" data-filter="all">${tx("查看全部通知")}</button>` : '')}</div>`)}</div>${(hasMore ? `<button type="button" class="notifications-more text-button" data-action="notification-more" ${loading?'disabled':''}>${(loading ? tx("正在读取…") : tx("加载更多"))}</button>` : '')}`;
   }
   function render() {
     const node=root();if(!node)return;
@@ -58,6 +74,14 @@ export function createNotificationsUI({list,markRead,modal,button,icon,escape:es
   async function handleAction(action,el) {
     if(!action.startsWith('notification-'))return false;
     if(!enabled())throw new Error('通知功能尚未开启。');
+    if(action==='notification-push-enable'||action==='notification-push-disable'){
+      if(!push||pushWorking)return true;
+      pushWorking=true;pushError='';render();
+      try{if(action==='notification-push-enable')await push.subscribe();else await push.unsubscribe();}
+      catch(failure){pushError=failure.message||'系统通知操作失败，请重试。';}
+      finally{pushChecked=true;pushWorking=false;render();}
+      return true;
+    }
     if(action==='notification-filter'){filter=el.dataset.filter==='all'?'all':'unread';items=[];hasMore=false;await refresh({force:true});return true;}
     if(action==='notification-refresh'){await refresh({force:true});return true;}
     if(action==='notification-more'){if(!loading&&hasMore)await refresh({append:true});return true;}
@@ -81,11 +105,13 @@ export function createNotificationsUI({list,markRead,modal,button,icon,escape:es
     const modalRoot=document.querySelector('#notification-center')?.closest('.modal');
     if(modalRoot?.querySelector('h2'))setI18nText(modalRoot.querySelector('h2'),()=>t('通知中心'));
     const closeButton=modalRoot?.querySelector('.modal-footer [data-action="close"],footer [data-action="close"]');if(closeButton)setI18nText(closeButton,()=>t('关闭'));
-    render();return refresh({force:true});
+    render();
+    const pushRefresh=push?.refresh({sync:true}).then(()=>{pushChecked=true;pushError='';render();}).catch(failure=>{pushChecked=true;pushError=failure.message||'系统通知状态读取失败，请重试。';render();});
+    return Promise.all([refresh({force:true}),pushRefresh]).then(()=>undefined);
   }
   document.addEventListener('kuraflow:language-change',()=>render(),{signal:listeners.signal});
   const timer=setInterval(()=>{if(!document.hidden)refresh();},15000);
   window.addEventListener('focus',()=>refresh(),{signal:listeners.signal});
   document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh();},{signal:listeners.signal});
-  return {open,refresh,handleAction,getUnreadCount:()=>unreadCount,destroy(){destroyed=true;sequence++;clearInterval(timer);listeners.abort();}};
+  return {open,refresh,handleAction,getUnreadCount:()=>unreadCount,destroy(){destroyed=true;sequence++;clearInterval(timer);listeners.abort();push?.destroy?.();}};
 }

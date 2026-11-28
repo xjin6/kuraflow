@@ -25,7 +25,8 @@
     "fonteditor-core": "^2.6.3",
     "pdf-lib": "^1.17.1",
     "pdfjs-dist": "^6.4.299",
-    "saxes": "^6.0.0"
+    "saxes": "^6.0.0",
+    "web-push": "4.0.0"
   },
   "devDependencies": {
     "@github/copilot-sdk": "^1.0.22",

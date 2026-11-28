@@ -37,6 +37,12 @@ for(const color of ['blue','purple','orange'])for(const suffix of ['.svg','-32.p
  const file=`kuraflow-${color}${suffix}`;
  await fs.copyFile(path.join(root,'public/brand',file),path.join(target,'public/brand',file));
 }
+for(const color of ['blue','purple','orange'])for(const size of [192,512]){
+ const file=`kuraflow-${color}-${size}.png`;
+ await fs.copyFile(path.join(root,'public/brand',file),path.join(target,'public/brand',file));
+}
+await fs.cp(path.join(root,'public/manifests'),path.join(target,'public/manifests'),{recursive:true});
+await build({entryPoints:[path.join(root,browserSources['service-worker.js'])],outfile:path.join(target,'service-worker.js'),bundle:true,format:'iife',platform:'browser',target:['safari17','chrome120'],minify:true});
 await fs.mkdir(path.join(target,'public/vendor'),{recursive:true});
 await fs.mkdir(path.join(target,'public/vendor/pdfjs'),{recursive:true});
 for(const name of ['pdf.mjs','pdf.worker.min.mjs'])await fs.copyFile(path.join(root,'node_modules/pdfjs-dist/legacy/build',name),path.join(target,'public/vendor/pdfjs',name));
@@ -45,7 +51,7 @@ await fs.copyFile(path.join(root,'node_modules/pdfjs-dist/LICENSE'),path.join(ta
 
 await fs.copyFile(path.join(root,'public/vendor/pdf-engine.LICENSE.txt'),path.join(target,'public/vendor/pdf-engine.LICENSE.txt'));
 await fs.copyFile(path.join(root,'public/vendor/zip-engine.LICENSE.txt'),path.join(target,'public/vendor/zip-engine.LICENSE.txt'));
-await fs.writeFile(path.join(target,'_headers'),`/*\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: no-referrer\n  X-Frame-Options: DENY\n  Permissions-Policy: camera=(), microphone=(), geolocation=()\n  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'\n`);
+await fs.writeFile(path.join(target,'_headers'),`/*\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: no-referrer\n  X-Frame-Options: DENY\n  Permissions-Policy: camera=(), microphone=(), geolocation=()\n  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'\n/service-worker.js\n  Cache-Control: no-cache\n/public/manifests/*\n  Content-Type: application/manifest+json\n`);
 await build({entryPoints:[path.join(root,browserSources['flow-attachment-reader.js'])],outfile:path.join(target,'public/vendor/flow-attachment-reader.js'),bundle:true,format:'esm',platform:'browser',target:['safari17','chrome120'],minify:true});
 console.log('Cloud bundle built; private catalogue/cost/account/statement data excluded.');
 

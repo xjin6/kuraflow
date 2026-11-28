@@ -15,6 +15,7 @@ import {createAccountsUI} from '../features/accounts/accounts-ui.js';
 import {setPortalIcon} from '../ui/portal-icon.js';
 import {createFlowUI} from '../features/flow/flow-ui.js';
 import {createNotificationsUI} from '../features/notifications/notifications-ui.js';
+import {createWebPushClient} from '../features/notifications/web-push.js';
 import {createLocalNotifications} from '../features/notifications/local-notifications.js';
 import {isPackingShortage} from '../shared/notification-domain.js';
 import { KitchenModel, money, STORAGE_KEY, isWeightUnit, categories as businessCategories, SALE_UNIT_OPTIONS } from '../shared/data.js';
@@ -26,6 +27,7 @@ import { initSelectControls, setCalendarDayCountsProvider } from '../ui/ui-contr
 import {createOrderCalendarProvider} from '../features/orders/order-calendar.js';
 import { createSearchInput } from '../ui/search-input.js';
 import { createUIMotion } from '../ui/ui-motion.js';
+import {syncMobileShell} from '../ui/mobile-shell.js';
 import { createSettlementUI } from '../features/settlement/settlement-ui.js';
 import { createDailyOrdersUI } from '../features/orders/daily-orders-ui.js';
 import {createStoreOrderEditor} from '../features/orders/store-order-editor.js';
@@ -46,6 +48,11 @@ const model = isCloud ? createCloudModel(window.__KURAFLOW_SESSION__) : new Kitc
 const app = document.querySelector('#app');
 const overlay = document.querySelector('#overlay-root');
 let notificationsUI,localNotifications;
+const webPush=isCloud?createWebPushClient({request:cloudRequest,enabled:notificationsAllowed,locale:getLocale,onPush:()=>notificationsUI?.refresh({force:true})}):null;
+// Rebind an already granted browser subscription to this authenticated
+// session without prompting. Permission is requested only from the explicit
+// action inside the notification center.
+void webPush?.refresh({sync:true});
 initSelectControls();
 const uiMotion = createUIMotion(app);
 const pageParams = new URLSearchParams(location.search);
@@ -262,6 +269,7 @@ function render() {
   const catalogue = ui.role === 'client' ? model.getOrderableProducts(activeStore().id) : model.getProducts();
   if (ui.category !== '全部商品' && !catalogue.some(p => p.category === ui.category)) ui.category = '全部商品';
   setI18nText(document, () => (ui.role === 'admin' ? (model.state.settings?.companyName || t('管理端')) + ' · ' + t('管理工作台') + ' | 倉流' : activeStore().name + t(' · 门店订货 | 倉流')), "title"); app.innerHTML = shell();
+  syncMobileShell(app,ui.mobile);
   syncCartSubmission();storeCartUI.sync();
   for(const saved of orderingScroll){const node=app.querySelector(saved.selector);if(node)node.scrollTop=saved.top;}
   const cartBody=app.querySelector('.cart-panel .cart-body');if(cartBody)cartBody.scrollTop=cartScroll;
@@ -734,7 +742,7 @@ async function runAction(action, el) {
   if (await dispatchUI.handleAction(action, el)) return;
   if (await pricingUI.handleAction(action, el)) { refreshLocalWhenReady(); return; }
   if (await businessUI.handleAction(action, el)) { refreshLocalWhenReady(); return; }
-  if (action === 'logout') { model.save(); await cloudRequest('/api/accounts/logout', {}); location.href = principal.role === 'admin' ? '/?login=admin' : '/?view=client'; return; }
+  if (action === 'logout') { model.save(); await webPush?.unsubscribe({bestEffort:true}); await cloudRequest('/api/accounts/logout', {}); location.href = principal.role === 'admin' ? '/?login=admin' : '/?view=client'; return; }
   if (action === 'invite-store') {
     const store = model.getStore(id);
     const invite = await cloudRequest('/api/admin/invites', { storeId: id, displayName: store.contact || store.name });
@@ -761,8 +769,8 @@ async function runAction(action, el) {
     if(model.getUnitQuote(activeStore().id,id,el.dataset.unit).price===null)throw new Error('该商品尚待报价确认。');
     model.setCartUnit(id,el.dataset.unit);closeOverlay();render();return;
   }
-  if (action === 'mobile-menu') { ui.mobile = !ui.mobile; app.querySelector('.app-shell')?.classList.toggle('mobile-open', ui.mobile); return; }
-  if (action === 'mobile-close') { ui.mobile = false; app.querySelector('.app-shell')?.classList.remove('mobile-open'); return; }
+  if (action === 'mobile-menu') { ui.mobile = !ui.mobile; syncMobileShell(app,ui.mobile,{focus:true}); return; }
+  if (action === 'mobile-close') { ui.mobile = false; syncMobileShell(app,false,{focus:true}); return; }
   if (action === 'close' || action === 'overlay-close') { closeOverlay(); refreshLocalWhenReady(); return; }
   if (action === 'filter-status') { ui.status = el.dataset.status; return render(); }
   if (action === 'category') { ui.category = el.dataset.category; return render(); }
@@ -979,7 +987,7 @@ document.addEventListener('input', async event => {
 document.addEventListener('keydown', event => {
   if (event.isComposing || event.keyCode === 229) return;
   if(storeCartUI.handleKeydown(event))return;
-  if (event.key === 'Escape') { closeOverlay(); refreshLocalWhenReady(); if (ui.mobile) { ui.mobile = false; app.querySelector('.app-shell')?.classList.remove('mobile-open'); } }
+  if (event.key === 'Escape') { closeOverlay(); refreshLocalWhenReady(); if (ui.mobile) { ui.mobile = false; syncMobileShell(app,false,{focus:true}); } }
   if (event.key === 'Enter' && event.target.id === 'global-search') {
     event.preventDefault();
     const leavingOrder = Boolean(ui.orderId);
@@ -1112,7 +1120,7 @@ if(!isCloud)localNotifications=createLocalNotifications({model,actorId:'local-ad
 notificationsUI=createNotificationsUI({
   list:params=>isCloud?cloudRequest('/api/notifications?'+new URLSearchParams({...params,includeDemo:params.includeDemo?'1':'0'})):localNotifications.list(params),
   markRead:body=>isCloud?cloudRequest('/api/notifications/read',body):localNotifications.markRead(body),
-  modal,button,icon,escape,includeDemo:()=>ui.businessDemo,enabled:()=>notificationsAllowed()&&(isCloud||ui.role==='admin'),onCount:syncNotificationBadge,
+  modal,button,icon,escape,includeDemo:()=>ui.businessDemo,enabled:()=>notificationsAllowed()&&(isCloud||ui.role==='admin'),push:webPush,onCount:count=>{syncNotificationBadge();void webPush?.setBadge(count);},
   onNavigate:async item=>{
     if(ui.role==='client'){closeOverlay();nav(item.targetType==='product'?'products':'my-orders');return;}
     if(item.targetType==='order'){
@@ -1127,7 +1135,8 @@ notificationsUI=createNotificationsUI({
 });
 window.addEventListener('kuraflow-notifications-changed',()=>notificationsUI.refresh());
 document.addEventListener('kuraflow:ui-features',event=>{
-  const previousDispatch=dispatchAllowed();portalFeatures=event.detail||{};syncNotificationBadge();
+  const previousDispatch=dispatchAllowed(),previousNotifications=notificationsAllowed(),previousPolicyVersion=portalFeatures.version;
+  portalFeatures=event.detail||{};syncNotificationBadge();
   if(previousDispatch!==dispatchAllowed()){
     dispatchUI.setEnabled(dispatchAllowed());
     if(ui.page==='dispatch'&&!dispatchAllowed())nav('overview');
@@ -1138,6 +1147,8 @@ document.addEventListener('kuraflow:ui-features',event=>{
     }
   }
   if(!notificationsAllowed()&&document.getElementById('notification-center'))closeOverlay();
+  if(!notificationsAllowed())void webPush?.setBadge(0);
+  else if(!previousNotifications||portalFeatures.version!==previousPolicyVersion)void webPush?.rebind();
   notificationsUI.refresh();
 });
 const flowUI = createFlowUI({
@@ -1146,7 +1157,7 @@ const flowUI = createFlowUI({
   principal,
   getContext:() => ({page:ui.page, orderId:ui.orderId || undefined, storeId:ui.page === 'stores' ? ui.quoteStore : undefined, date:ui.date}),
   onBusinessChange:()=>window.dispatchEvent(new Event('kuraflow-flow-data-changed')),
-  onOpen:() => {ui.mobile = false; app.querySelector('.app-shell')?.classList.remove('mobile-open');},
+  onOpen:() => {ui.mobile = false; syncMobileShell(app,false);},
   onNavigate:url => {
     const query=new URL(url,location.origin).searchParams,page=query.get('page');
     if(ui.role==='client'){flowUI.close();nav(page==='catalogue'||page==='products'?'products':page==='documents'||page==='my-statements'?'my-statements':page==='account'?'account':'my-orders');return;}

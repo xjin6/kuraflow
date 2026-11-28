@@ -40,3 +40,7 @@ export function checkedPortalFlags(value,fallback={}) {
 export function portalFeatureStatement(db,tenantId,matrix,stamp) {
   return db.prepare('INSERT INTO tenant_portal_features(tenant_id,admin_multilingual_enabled,admin_notifications_enabled,store_flow_enabled,store_multilingual_enabled,store_notifications_enabled,updated_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(tenant_id) DO UPDATE SET admin_multilingual_enabled=excluded.admin_multilingual_enabled,admin_notifications_enabled=excluded.admin_notifications_enabled,store_flow_enabled=excluded.store_flow_enabled,store_multilingual_enabled=excluded.store_multilingual_enabled,store_notifications_enabled=excluded.store_notifications_enabled,updated_at=excluded.updated_at').bind(tenantId,+matrix.admin.multilingualEnabled,+matrix.admin.notificationsEnabled,+matrix.store.flowEnabled,+matrix.store.multilingualEnabled,+matrix.store.notificationsEnabled,stamp);
 }
+export function disablePushSubscriptionsStatement(db,tenantId,portal){
+  if(!['admin','store'].includes(portal))throw new Error('invalid push portal');
+  return db.prepare('DELETE FROM push_subscriptions WHERE tenant_id=? AND portal=?').bind(tenantId,portal);
+}

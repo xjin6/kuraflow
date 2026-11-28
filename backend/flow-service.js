@@ -11,6 +11,7 @@ import {flowVisualTool} from './flow-content.js';
 import {getPrincipalFlowPolicy,getDispatchPolicy} from './portal-features.js';
 import {assertFlowScope,flowStorageScope} from './flow-scope.js';
 import {createFlowActions,FLOW_WRITE_TOOLS,FLOW_ADDRESS_TOOL,FLOW_REQUEST_ID,isFlowWriteTool,findFlowAddresses} from './flow-actions.js';
+import {enqueueCommittedPushes} from './web-push.js';
 
 const CHAT_BUDGET_MS = 180000;
 const STREAM_LIMIT = 1536000;
@@ -126,7 +127,9 @@ export async function handleFlow(request, env, ctx, {identity=getIdentity,store,
     if(dispatchRoute) {
       if(request.method!=='POST')fail('接口不存在。',404);
       if(dispatchRoute[1]==='confirm')assertBusinessClient(request);
-      return json(await handleDispatch({kind:dispatchRoute[1],request,env,principal,identity,store,provider,getPolicy:readPolicy,attachmentStore,body:await readBody(request,200000)}));
+      return json(await handleDispatch({kind:dispatchRoute[1],request,env,principal,identity,store,provider,getPolicy:readPolicy,attachmentStore,body:await readBody(request,200000),onCommitted:metadata=>{
+        if(metadata.events.length)ctx?.waitUntil?.(enqueueCommittedPushes(env,metadata).catch(error=>console.error(JSON.stringify({event:'tenant_push_dispatch_failed',code:error?.code||'background_failed'}))));
+      }}));
     }
     const attachmentPrefix=dispatchRequest?'/api/flow/dispatch/attachments':'/api/flow/attachments';
     const attachmentRoute=new RegExp('^'+attachmentPrefix+'/([a-f0-9-]{36})(?:/parts/(\\d+))?$').exec(url.pathname);
@@ -158,7 +161,9 @@ export async function handleFlow(request, env, ctx, {identity=getIdentity,store,
         assertEnabled(await getPolicy(env,principal));
       };
       const businessDB=env.DB.withSession?env.DB.withSession('first-primary'):env.DB;
-      const actions=createFlowActions({request,env:{...env,DB:businessDB},principal,requestId,data:await loadData(businessDB,principal),checkAccess,readPolicy:()=>getPolicy(env,principal)});
+      const actions=createFlowActions({request,env:{...env,DB:businessDB},principal,requestId,data:await loadData(businessDB,principal),checkAccess,readPolicy:()=>getPolicy(env,principal),onCommitted:metadata=>{
+        if(metadata.events.length)ctx?.waitUntil?.(enqueueCommittedPushes(env,metadata).catch(error=>console.error(JSON.stringify({event:'tenant_push_dispatch_failed',code:error?.code||'background_failed'}))));
+      }});
       const result=actionRoute[2]?await actions.resolve(actionRoute[1],actionRoute[2]):{proposals:await actions.proposals(),mutations:await actions.receipts()};
       await store.releaseLease(scope,owner);pendingLease=null;return json(result);
     }
@@ -264,7 +269,9 @@ function chatResponse({request,env,ctx,principal,identity,store,provider,loadDat
           const businessDB=env.DB.withSession?env.DB.withSession('first-primary'):env.DB;
           const data=await abortable(loadData(businessDB,principal),signal),sources=new Map(),images=new Map();let toolsUsed=0;
           const mutations=new Map(),proposals=new Map();
-          const actions=requestId&&principal.role==='admin'?createFlowActions({request,env:{...env,DB:businessDB},principal,requestId,data,attachmentRecords,readPolicy:()=>getPolicy(env,principal),checkAccess:()=>checkAccess(true),onMutation:mutation=>{mutations.set(mutation.id,mutation);emit({type:'mutation',mutation});},onProposal:proposal=>{proposals.set(proposal.id,proposal);emit({type:'proposal',proposal});}}):null;
+          const actions=requestId&&principal.role==='admin'?createFlowActions({request,env:{...env,DB:businessDB},principal,requestId,data,attachmentRecords,readPolicy:()=>getPolicy(env,principal),checkAccess:()=>checkAccess(true),onMutation:mutation=>{mutations.set(mutation.id,mutation);emit({type:'mutation',mutation});},onProposal:proposal=>{proposals.set(proposal.id,proposal);emit({type:'proposal',proposal});},onCommitted:metadata=>{
+            if(metadata.events.length)ctx?.waitUntil?.(enqueueCommittedPushes(env,metadata).catch(error=>console.error(JSON.stringify({event:'tenant_push_dispatch_failed',code:error?.code||'background_failed'}))));
+          }}):null;
           const completedActions=actions?await actions.receipts():[];
           for(const mutation of completedActions){mutations.set(mutation.id,mutation);emit({type:'mutation',mutation});}
           for(const proposal of actions?await actions.proposals():[]){proposals.set(proposal.id,proposal);emit({type:'proposal',proposal});}

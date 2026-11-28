@@ -605,7 +605,7 @@ export function previewCommand(state, principal, command) {
   catch(error) { if(error instanceof RepositoryError)throw error;reject(error.message||'操作参数不正确。',error.status===409?409:400); }
 }
 
-export async function executeCommand(db, principal, command, {expectedRevision,writeGuard,beforeCommit,commitStatements=[]} = {}) {
+export async function executeCommand(db, principal, command, {expectedRevision,writeGuard,beforeCommit,commitStatements=[],onCommitted} = {}) {
   principalScope(principal);
   validateCommand(principal, command);
   const hash = await requestHash(command);
@@ -686,6 +686,10 @@ export async function executeCommand(db, principal, command, {expectedRevision,w
       await beforeCommit?.();
       if(cutoff!==null&&Date.now()>=cutoff)reject('该配送日期已截单，请选择其他配送日期。',409,'ORDER_CUTOFF');
       await db.batch(statements);
+      // External delivery is deliberately post-commit: a push outage must not
+      // roll back an order, inventory update, idempotency receipt or audit.
+      try{onCommitted?.({tenantId:principal.tenantId,events:notifications});}
+      catch(error){console.error(JSON.stringify({event:'post_commit_notification_schedule_failed',code:error?.code||'schedule_failed'}));}
       return { result: projectResult(result, principal, command.type), state: projectState(next, principal), revision: revision + 1, replayed: false };
     } catch (error) {
       if (!/business_revision_conflict|UNIQUE constraint failed: command_idempotency/.test(String(error.message))) throw error;

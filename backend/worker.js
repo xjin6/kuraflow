@@ -8,6 +8,7 @@ import { listNotifications, markNotificationsRead } from './notifications.js';
 import {avatarRoutes,handleAvatars} from './avatars.js';
 import {getOrderCalendar} from './order-calendar.js';
 import {assertBusinessClient} from './client-compatibility.js';
+import {getPushConfig,subscribePush,unsubscribePush,enqueueCommittedPushes,enqueuePlatformPushes,enqueuePushRecovery,handlePushQueue} from './web-push.js';
 
 const securityHeaders = {
   'X-Content-Type-Options': 'nosniff',
@@ -17,6 +18,9 @@ const securityHeaders = {
 };
 function json(data, status = 200) { return Response.json(data, { status, headers: { ...securityHeaders, 'Cache-Control': 'no-store' } }); }
 function fail(message, status = 400) { throw Object.assign(new Error(message), { status }); }
+function schedulePush(ctx,promise,event){
+  if(ctx?.waitUntil)ctx.waitUntil(promise.catch(error=>console.error(JSON.stringify({event,code:error?.code||'background_failed'}))));
+}
 async function readBytes(request, limit) {
   if (Number(request.headers.get('Content-Length')) > limit) fail('上传内容过大。', 413);
   const reader = request.body?.getReader();
@@ -84,21 +88,38 @@ export default {
       }
       if (path === '/api/health' && request.method === 'GET') return json({service:'kuraflow',status:'ready'});
       if(path.startsWith('/api/flow/'))return await handleFlow(request,env,ctx);
-      const platformFlowResponse=await handlePlatformFlow(request,env,ctx);if(platformFlowResponse)return platformFlowResponse;
+      const platformFlowResponse=await handlePlatformFlow(request,env,ctx);if(platformFlowResponse){
+        if(request.method==='POST'&&platformFlowResponse.ok)schedulePush(ctx,enqueuePlatformPushes(env),'platform_push_dispatch_failed');
+        return platformFlowResponse;
+      }
       if(avatarRoutes.has(path)){
         const avatarEnv=env.DB.withSession?{...env,DB:env.DB.withSession('first-primary')}:env;
         const actor=await getIdentity(request,avatarEnv);if(!actor)return json({error:'请先登录。'},401);
-        return await handleAvatars(request,avatarEnv,actor,{writeGuard:request.method==='POST'?await accountMutationGuard(request,avatarEnv,actor):undefined});
+        const response=await handleAvatars(request,avatarEnv,actor,{writeGuard:request.method==='POST'?await accountMutationGuard(request,avatarEnv,actor):undefined});
+        if(request.method==='POST'&&response.ok)schedulePush(ctx,enqueuePlatformPushes(env),'platform_push_dispatch_failed');
+        return response;
       }
-      const accountResponse=await handleAccounts(request,env);if(accountResponse)return accountResponse;
+      const accountResponse=await handleAccounts(request,env);if(accountResponse){
+        if(request.method==='POST'&&accountResponse.ok&&(path.startsWith('/api/platform/')||path.startsWith('/api/team/')||path==='/api/accounts/profile'))schedulePush(ctx,enqueuePlatformPushes(env),'platform_push_dispatch_failed');
+        return accountResponse;
+      }
       if (path.startsWith('/api/auth/')) return json({error:'请使用新的登录入口。'},410);
       // Read markers and their identity check share a session beginning at the
       // primary, so suspended accounts and recent events are not read stale.
-      const notificationRoute = path === '/api/notifications' || path === '/api/notifications/read' || path === '/api/ui-features' || path === '/api/order-calendar' || path.startsWith('/api/document-files');
+      const notificationRoute = path === '/api/notifications' || path === '/api/notifications/read' || path === '/api/ui-features' || path === '/api/order-calendar' || path.startsWith('/api/document-files') || path.startsWith('/api/push/');
       const requestEnv = notificationRoute && env.DB.withSession ? { ...env, DB: env.DB.withSession('first-primary') } : env;
       const principal = await getIdentity(request,requestEnv);
       if (!principal) return json({error:'请先登录。'},401);
       if (request.method === 'GET' && path === '/api/ui-features') return json(await getUIFeatures(requestEnv.DB,principal));
+      if (request.method === 'GET' && path === '/api/push/config') return json(await getPushConfig(requestEnv,principal));
+      if (request.method === 'POST' && path === '/api/push/subscribe') {
+        mutationOrigin(request,env);
+        return json(await subscribePush(requestEnv,principal,await readJSON(request,16384),{writeGuard:await accountMutationGuard(request,requestEnv,principal)}),201);
+      }
+      if (request.method === 'POST' && path === '/api/push/unsubscribe') {
+        mutationOrigin(request,env);
+        return json(await unsubscribePush(requestEnv,principal,await readJSON(request,8192),{writeGuard:await accountMutationGuard(request,requestEnv,principal)}));
+      }
       if (request.method === 'GET' && path === '/api/notifications') return json(await listNotifications(requestEnv.DB,principal,new URL(request.url).searchParams));
       if (request.method === 'POST' && path === '/api/notifications/read') {
         mutationOrigin(request,env);
@@ -141,7 +162,9 @@ export default {
           const own = await env.DB.prepare('SELECT id FROM media_files WHERE id=? AND tenant_id=?').bind(url.split('/').at(-1),principal.tenantId).first();
           if (!own) fail('无权使用该图片。',403);
         }
-        const result = await executeCommand(env.DB,principal,command,{writeGuard:await accountMutationGuard(request,env,principal)});
+        const result = await executeCommand(env.DB,principal,command,{writeGuard:await accountMutationGuard(request,env,principal),onCommitted:metadata=>{
+          if(metadata.events.length)schedulePush(ctx,enqueueCommittedPushes(env,metadata),'tenant_push_dispatch_failed');
+        }});
         if (command.type === 'addStore') {
           // Provisioning is idempotent. Retrying the same command repairs an
           // interrupted code creation without making a second business store.
@@ -162,4 +185,6 @@ export default {
       return json({error:status<500 ? error.message : '服务暂时不可用，请稍后重试。',code:error.code},status);
     }
   },
+  async queue(batch,env){await handlePushQueue(batch,env);},
+  async scheduled(_controller,env,ctx){schedulePush(ctx,enqueuePushRecovery(env),'push_recovery_failed');},
 };

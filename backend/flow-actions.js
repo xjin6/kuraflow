@@ -54,7 +54,7 @@ const canonical=value=>value&&typeof value==='object'?Object.fromEntries(Object.
 const digest=async value=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(value)))),byte=>byte.toString(16).padStart(2,'0')).join('');
 const pick=(row,keys)=>Object.fromEntries(keys.filter(key=>Object.hasOwn(row||{},key)).map(key=>[key,row[key]]));
 
-export function createFlowActions({request,env,principal,requestId,data,attachmentRecords=[],checkAccess,readPolicy=()=>getFlowPolicy(env,principal.tenantId),onMutation=()=>{},onProposal=()=>{}}) {
+export function createFlowActions({request,env,principal,requestId,data,attachmentRecords=[],checkAccess,readPolicy=()=>getFlowPolicy(env,principal.tenantId),onMutation=()=>{},onProposal=()=>{},onCommitted}) {
   assertFlowPrincipal(principal);
   if(!principal.userId||!['owner','member'].includes(principal.accountRole)||typeof requestId!=='string'||!FLOW_REQUEST_ID.test(requestId))fail('请刷新页面后重新发送操作。',400);
   const db=env.DB,prefix=`flow:${requestId}:`;
@@ -164,7 +164,7 @@ export function createFlowActions({request,env,principal,requestId,data,attachme
     guard.params.push(principal.tenantId,policy.version);
     guard.sql+=" AND EXISTS(SELECT 1 FROM flow_proposals WHERE id=? AND tenant_id=? AND user_id=? AND status='pending' AND expires_at>CAST((julianday('now')-2440587.5)*86400000 AS INTEGER))";
     guard.params.push(proposal.id,principal.tenantId,principal.userId);
-    const saved=await executeCommand(db,principal,{...command,idempotencyKey:key},{expectedRevision:data.index.revision,writeGuard:guard,beforeCommit:checkAccess,
+    const saved=await executeCommand(db,principal,{...command,idempotencyKey:key},{expectedRevision:data.index.revision,writeGuard:guard,beforeCommit:checkAccess,onCommitted,
       commitStatements:[db.prepare("UPDATE flow_proposals SET status='saved' WHERE id=? AND tenant_id=? AND user_id=? AND status='pending'").bind(proposal.id,principal.tenantId,principal.userId)]});
     if(!old.some(row=>row.request_key===key))old.push({request_key:key,result_json:JSON.stringify(saved.result),revision:saved.revision,entity_id:name==='flow_set_quote'?args.storeId:args.productId||args.storeId});
     data.stale=true;

@@ -16,7 +16,7 @@ export const DISPATCH_PROMPT=`你是倉流管理端“开货纳品”的订单�
 最多100行。warnings 与 reason 使用简短中文，只描述实际不确定点。必须调用 flow_prepare_dispatch；调用完仅简短说明已整理为待核对草稿。不能声称已保存或已开具纳品书。`;
 export const DISPATCH_TOOL={name:'flow_prepare_dispatch',description:'仅整理待核对货单草稿，不保存任何订单或业务数据。',parameters:{type:'object',additionalProperties:false,required:['rows','warnings'],properties:{rows:{type:'array',maxItems:100,items:{type:'object',additionalProperties:false,required:['source','productId','unit','qty','reason'],properties:{source:{type:'string',maxLength:500},productId:{type:['string','null']},unit:{type:['string','null']},qty:{type:['number','null']},reason:{type:'string',maxLength:300}}}},warnings:{type:'array',maxItems:20,items:{type:'string',maxLength:300}},targetEvidence:{type:'array',maxItems:20,items:{type:'object',additionalProperties:false,required:['text','source'],properties:{text:{type:'string',maxLength:1000},source:{type:'string',maxLength:260}}}}}}};
 
-export async function handleDispatch({kind,request,env,principal,identity,store,provider,getPolicy,attachmentStore,body}) {
+export async function handleDispatch({kind,request,env,principal,identity,store,provider,getPolicy,attachmentStore,body,onCommitted}) {
   if(principal.role!=='admin'||principal.storeId)fail('开货纳品仅供管理端使用。',403);
   const targetsOnly=kind==='recognize'&&body.targetsOnly===true;
   const keys=kind==='recognize'?['storeId','deliveryDate','text','attachments','targetsOnly']:['storeId','deliveryDate','text','attachments','rows','excludedRows','note','documentNote','requestId','expectedQuotes','documentTemplate','entryMode'];
@@ -53,7 +53,7 @@ export async function handleDispatch({kind,request,env,principal,identity,store,
       const guard=await accountMutationGuard(request,env,principal);
       guard.sql+=' AND EXISTS(SELECT 1 FROM tenant_features f JOIN tenant_dispatch_features d ON d.tenant_id=f.tenant_id WHERE f.tenant_id=? AND f.version=? AND d.enabled=1)';guard.params.push(principal.tenantId,initialPolicy.version);
       const command={type:'createDispatchOrder',idempotencyKey:'dispatch:'+body.requestId,expectedQuotes:body.expectedQuotes,args:[body.storeId,cart,body.deliveryDate,body.note,units,{text:body.text,sources,...(excludedRows.length?{excludedRows}:{}),...(body.documentNote!==undefined?{documentNote:body.documentNote}:{}),...(Object.keys(nameOverrides).length?{nameOverrides}:{}),...(Object.keys(priceOverrides).length?{priceOverrides}:{}),documentTemplate:body.documentTemplate??'general',...(body.entryMode!==undefined?{entryMode:body.entryMode}:{}),attachments:attachments.map(({id,name,kind,pages})=>({id,name,kind,pages}))}]};
-      return await executeCommand(db,principal,command,{writeGuard:guard,beforeCommit:checkAccess});
+      return await executeCommand(db,principal,command,{writeGuard:guard,beforeCommit:checkAccess,onCommitted});
     }
     const snapshot=await loadState(db,principal.tenantId),model=Object.create(KitchenModel.prototype);model.state=snapshot.state;
     const catalogue=targetsOnly?[]:dispatchCatalogue(model,body.storeId);

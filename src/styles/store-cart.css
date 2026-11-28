@@ -37,17 +37,22 @@
  .ordering-cart-labels > strong { font:550 21px/1.3 var(--font-data);color:var(--ui-text);margin:0;overflow-wrap:anywhere; }
  .ordering-cart-labels > span { font-size:11px;color:var(--ui-muted); }
  .ordering-cart-bar > .btn { min-height:42px;height:auto;padding:10px 18px;flex:none; }
- .store-ordering-shell .client-order-layout .cart-panel { display:none; }
- .store-ordering-shell .client-order-layout .cart-panel.is-mobile-open { display:flex;flex-direction:column;position:fixed;top:auto;left:0;right:0;bottom:0;width:100%;max-height:86dvh;min-height:420px;margin:0;border:1px solid var(--ui-border);border-bottom:0;border-radius:18px 18px 0 0;background:var(--ui-surface);z-index:1000;box-shadow:0 -8px 30px #1e293322;overflow:hidden; }
- .store-ordering-shell .cart-sheet-backdrop:not([hidden]) { display:block;position:fixed;inset:0;z-index:999;background:rgba(28,35,33,.3); }
- .cart-panel.is-mobile-open .cart-sheet-close { display:inline-flex;width:44px;height:44px; }
- .cart-panel.is-mobile-open .cart-header-actions .text-button { min-height:44px; }
- .client-order-layout .cart-panel.is-mobile-open > .cart-header { flex:none;padding:12px 16px;min-height:60px; }
- .client-order-layout .cart-panel.is-mobile-open .cart-body { min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:0 16px calc(16px + env(safe-area-inset-bottom));gap:16px; }
- .cart-panel.is-mobile-open .cart-body > .cart-lines { flex:none;max-height:none;min-height:78px;overflow:visible; }
- .cart-panel.is-mobile-open .cart-body > .cart-empty {min-height:78px;}
- .cart-panel.is-mobile-open .cart-line-amount {display:none;}
- .client-order-layout .cart-panel.is-mobile-open .cart-line { grid-template-columns:40px minmax(0,1fr) auto;padding:10px 0; }
+ /* Keep the same sheet mounted and sized while it enters/leaves. End at
+    transform:none so fixed calendars inside the dialog retain viewport coordinates. */
+ .store-ordering-shell .client-order-layout .cart-panel { display:flex;flex-direction:column;position:fixed;top:auto;left:0;right:0;bottom:0;width:100%;max-height:86dvh;min-height:420px;margin:0;border:1px solid var(--ui-border);border-bottom:0;border-radius:18px 18px 0 0;background:var(--ui-surface);z-index:1000;box-shadow:0 24px 0 var(--ui-surface),0 -8px 30px #1e293322;overflow:hidden;transform:translateY(calc(100% + 24px));visibility:hidden;pointer-events:none;transition:transform var(--ui-panel-exit-duration) var(--ui-panel-exit-ease),visibility 0s linear var(--ui-panel-exit-duration); }
+ .store-ordering-shell .client-order-layout .cart-panel.is-mobile-open { transform:none;visibility:visible;pointer-events:auto;transition:transform var(--ui-panel-enter-duration) var(--ui-panel-enter-ease),visibility 0s; }
+ /* hidden still marks the decorative backdrop inaccessible; keep its paint
+    box for the brief fade-out instead of the global display:none rule. */
+ .store-ordering-shell .cart-sheet-backdrop { display:block!important;position:fixed;inset:0;z-index:999;background:rgba(28,35,33,.3);opacity:0;visibility:hidden;pointer-events:none;transition:opacity var(--ui-backdrop-duration) ease,visibility 0s linear var(--ui-backdrop-duration); }
+ .store-ordering-shell .cart-sheet-backdrop:not([hidden]) { opacity:1;visibility:visible;pointer-events:auto;transition-delay:0s; }
+ .cart-panel .cart-sheet-close { display:inline-flex;width:44px;height:44px; }
+ .cart-panel .cart-header-actions .text-button { min-height:44px; }
+ .client-order-layout .cart-panel > .cart-header { flex:none;padding:12px 16px;min-height:60px; }
+ .client-order-layout .cart-panel .cart-body { min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:0 16px calc(16px + env(safe-area-inset-bottom));gap:16px; }
+ .cart-panel .cart-body > .cart-lines { flex:none;max-height:none;min-height:78px;overflow:visible; }
+ .cart-panel .cart-body > .cart-empty {min-height:78px;}
+ .cart-panel .cart-line-amount {display:none;}
+ .client-order-layout .cart-panel .cart-line { grid-template-columns:40px minmax(0,1fr) auto;padding:10px 0; }
  .cart-line-actions .qty-control { width:128px;min-width:128px;height:44px; }
  .cart-line-actions .qty-control button { width:44px;flex-basis:44px;height:44px; }
  .cart-line-actions .qty-control input { width:40px;flex-basis:40px;height:44px;font-size:16px; }
@@ -55,4 +60,4 @@
  .cart-panel .cart-fulfillment .input { font-size:16px; }
  .category-ordering-mode .quick-order-table .qty-control > input { font-size:16px; }
 }
-@media print { .cart-sheet-backdrop,.ordering-cart-bar,.cart-sheet-close {display:none!important;} .store-ordering-shell .client-order-layout .cart-panel {display:block;position:static;max-height:none;} }
+@media print { .store-ordering-shell .cart-sheet-backdrop,.ordering-cart-bar,.cart-sheet-close {display:none!important;} .store-ordering-shell .client-order-layout .cart-panel {display:block;position:static;max-height:none;transform:none;visibility:visible;transition:none;} }

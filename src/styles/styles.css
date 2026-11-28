@@ -11,6 +11,11 @@
   --orange: #ed9c6f;
   --radius: 14px;
   --shadow: 0 7px 24px rgba(29, 51, 38, 0.035);
+  --ui-panel-enter-duration: 260ms;
+  --ui-panel-exit-duration: 180ms;
+  --ui-panel-enter-ease: cubic-bezier(.18,.88,.25,1.08);
+  --ui-panel-exit-ease: cubic-bezier(.4,0,.2,1);
+  --ui-backdrop-duration: 160ms;
 }
 * { box-sizing: border-box; }
 html { min-width: 320px; scroll-behavior: smooth; }
@@ -720,8 +725,8 @@ section.route-summary { padding: 0; }
   .product-art { height: 135px; }
 }
 @media (max-width: 900px) {
-  .sidebar { transform: translateX(-100%); width: 232px; transition: transform .2s ease; box-shadow: 12px 0 35px rgba(39, 65, 35, .09); }
-  .sidebar.mobile-open, .mobile-open .sidebar { transform: translateX(0); }
+  .sidebar { transform: translateX(-100%); width: 232px; visibility: hidden; pointer-events: none; transition: transform var(--ui-panel-exit-duration) var(--ui-panel-exit-ease), visibility 0s linear var(--ui-panel-exit-duration); box-shadow: 12px 0 35px rgba(39, 65, 35, .09); }
+  .sidebar.mobile-open, .mobile-open .sidebar { transform: translateX(0); visibility: visible; pointer-events: auto; transition: transform var(--ui-panel-enter-duration) var(--ui-panel-enter-ease), visibility 0s; }
   .sidebar.mobile-open:after { content: ""; position: fixed; inset: 0 auto 0 232px; width: calc(100vw - 232px); background: rgba(26, 47, 33, .2); z-index: -1; }
   .main-shell { margin-left: 0; }
   .menu-button { display: inline-flex; }
@@ -738,7 +743,8 @@ section.route-summary { padding: 0; }
   .hero-actions .hero-link { font-size: 12px; }
   .route-grid, .stores-grid { gap: 18px; }
   .product-grid { gap: 16px; }
-  .mobile-open .mobile-backdrop { display: block; position: fixed; z-index: 35; inset: 0; background: rgba(26, 47, 33, .25); }
+  .mobile-backdrop { display: block; position: fixed; z-index: 35; inset: 0; background: rgba(26, 47, 33, .25); opacity: 0; visibility: hidden; pointer-events: none; transition: opacity var(--ui-backdrop-duration) ease, visibility 0s linear var(--ui-backdrop-duration); }
+  .mobile-open .mobile-backdrop { opacity: 1; visibility: visible; pointer-events: auto; transition-delay: 0s; }
 }
 @media (max-width: 720px) {
   .topbar { padding: 0 17px; gap: 9px; }
@@ -1270,10 +1276,6 @@ table td { font-size: 14px; }
   .modal.modal-wide { width: calc(100vw - 24px); }
   .ordering-toolbar { flex-wrap: wrap; gap: 12px; }
   .document-totals strong { font-size: 16px; }
-}
-
-@media (max-width: 900px) {
-  .sidebar { transition: none; }
 }
 
 /* Company inventory and restaurant allocation are separate editing layers. */

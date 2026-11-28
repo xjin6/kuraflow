@@ -41,12 +41,27 @@ function fixture(t,options={}) {
     onCount:count=>{counts.push(count);options.onCount?.(count);},
     onNavigate:async item=>{navigations.push(clone(item));await options.onNavigate?.(item);},
     enabled:options.enabled||(()=>true),
+    push:options.push||null,
   });
   t.after(()=>{ui.destroy();window.close();});
   const document=window.document;
   const act=(action,attributes={})=>ui.handleAction(action,{dataset:attributes});
   return {window,document,ui,act,listCalls,readCalls,navigations,counts,modals,timers,clearedTimers};
 }
+
+test('system notification permission is only requested through the explicit notification-center action',async t=>{
+  let state={capability:'available',loading:false,configured:true,enabled:true,subscribed:false,permission:'default',error:''},subscribes=0,refreshes=0;
+  const push={getState:()=>state,refresh:async()=>{refreshes++;return state;},subscribe:async()=>{subscribes++;state={...state,subscribed:true,permission:'granted'};},unsubscribe:async()=>{state={...state,subscribed:false};},destroy(){}};
+  const {ui,document,act}=fixture(t,{push});
+  assert.equal(subscribes,0);
+  await ui.open();
+  assert.equal(refreshes,1);assert.equal(subscribes,0);
+  assert.match(document.querySelector('.system-notification-setting').textContent,/锁屏与通知中心/);
+  await act('notification-push-enable');
+  assert.equal(subscribes,1);
+  assert.match(document.querySelector('.system-notification-setting').textContent,/锁屏是否显示由系统设置决定/);
+  assert.ok(document.querySelector('[data-action="notification-push-disable"]'));
+});
 
 test('opening notifications shows current state without marking anything read or changing business data',async t=>{
   const order=Object.freeze({id:'ORD-1',stage:'packing',issue:'缺货 2 包'});

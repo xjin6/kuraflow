@@ -1,9 +1,11 @@
 import {Miniflare,convertV4MiniflareOptions} from 'miniflare';
-import {build} from 'esbuild';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 import {randomBytes} from 'node:crypto';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+import {generateVAPIDKeys} from 'web-push';
 import {once} from 'node:events';
 import {provisionPlatform,migrateExistingOrganizations} from '../../backend/accounts.js';
 import {seedTenant} from '../../backend/repository.js';
@@ -17,10 +19,25 @@ if(namespace&&!/^[a-z0-9][a-z0-9-]{0,63}$/.test(namespace))throw new Error('Inva
 const privateDir=path.join(root,'private-preview',namespace),port=Number(process.env.ACCOUNTS_PORT||8787),origin=`http://localhost:${port}`;
 await fs.mkdir(privateDir,{recursive:true,mode:0o700});
 let codeKey;try{codeKey=await fs.readFile(path.join(privateDir,'store-code.key'),'utf8');}catch{codeKey=randomBytes(32).toString('hex');await fs.writeFile(path.join(privateDir,'store-code.key'),codeKey,{mode:0o600});}
+let vapidKeys;
+try{
+  const saved=JSON.parse(await fs.readFile(path.join(privateDir,'vapid-keys.json'),'utf8'));
+  if(typeof saved.publicKey!=='string'||typeof saved.privateKey!=='string')throw new Error('invalid local VAPID keys');
+  vapidKeys=saved;
+}catch{
+  vapidKeys=generateVAPIDKeys();
+  await fs.writeFile(path.join(privateDir,'vapid-keys.json'),JSON.stringify(vapidKeys),{mode:0o600});
+}
 await fs.mkdir(path.join(root,'dist-worker'),{recursive:true});
-await build({entryPoints:[path.join(root,'backend/worker.js')],outfile:path.join(root,'dist-worker/accounts-worker.mjs'),bundle:true,format:'esm',platform:'neutral',mainFields:['module','main'],conditions:['workerd','worker','browser'],external:['node:*']});
-const mime={'.png':'image/png','.mjs':'text/javascript; charset=utf-8','.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8','.jpg':'image/jpeg','.svg':'image/svg+xml','.woff2':'font/woff2','.ttf':'font/ttf'};
-const runtime=new Miniflare(convertV4MiniflareOptions({resourcePersistencePath:path.join(privateDir,'accounts-runtime'),workers:[{name:'kuraflow-accounts-preview',modules:true,scriptPath:path.join(root,'dist-worker/accounts-worker.mjs'),compatibilityDate:'2026-10-08',compatibilityFlags:['nodejs_compat','enable_request_signal'],d1Databases:{DB:'kuraflow-accounts-preview'},kvNamespaces:['MEDIA'],bindings:{PUBLIC_ORIGIN:'',LOCAL_TEST:'1',STORE_CODE_KEY:codeKey},serviceBindings:{ASSETS:async request=>{const relative=decodeURIComponent(new URL(request.url).pathname).replace(/^\//,'')||'index.html',file=path.resolve(root,'dist-cloud',relative);if(!file.startsWith(path.join(root,'dist-cloud')+path.sep))return new Response('Not found',{status:404});try{return new Response(await fs.readFile(file),{headers:{'Content-Type':mime[path.extname(file)]||'application/octet-stream','Cache-Control':'no-store'}});}catch{return new Response('Not found',{status:404});}}}}]}));
+// Reuse Wrangler's Workers-aware bundler so Node compatibility shims match the
+// production build. A plain esbuild bundle cannot safely translate CommonJS
+// bare built-ins used by web-push (crypto, stream, tty, and friends).
+const workerBundleDir=path.join(root,'dist-worker','accounts-bundle');
+await fs.rm(workerBundleDir,{recursive:true,force:true});
+await promisify(execFile)(process.execPath,[path.join(root,'node_modules','wrangler','bin','wrangler.js'),'deploy','--dry-run','--outdir',workerBundleDir],{cwd:root,maxBuffer:8*1024*1024});
+const workerBundle=path.join(workerBundleDir,'worker.js');
+const mime={'.png':'image/png','.mjs':'text/javascript; charset=utf-8','.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8','.jpg':'image/jpeg','.svg':'image/svg+xml','.webmanifest':'application/manifest+json','.woff2':'font/woff2','.ttf':'font/ttf'};
+const runtime=new Miniflare(convertV4MiniflareOptions({resourcePersistencePath:path.join(privateDir,'accounts-runtime'),workers:[{name:'kuraflow-accounts-preview',modules:true,scriptPath:workerBundle,compatibilityDate:'2026-10-08',compatibilityFlags:['nodejs_compat','enable_request_signal'],d1Databases:{DB:'kuraflow-accounts-preview'},kvNamespaces:['MEDIA'],bindings:{PUBLIC_ORIGIN:'',LOCAL_TEST:'1',STORE_CODE_KEY:codeKey,VAPID_PUBLIC_KEY:vapidKeys.publicKey,VAPID_PRIVATE_KEY:vapidKeys.privateKey,VAPID_SUBJECT:'mailto:local-preview@kuraflow.invalid'},serviceBindings:{ASSETS:async request=>{const relative=decodeURIComponent(new URL(request.url).pathname).replace(/^\//,'')||'index.html',file=path.resolve(root,'dist-cloud',relative);if(!file.startsWith(path.join(root,'dist-cloud')+path.sep))return new Response('Not found',{status:404});try{return new Response(await fs.readFile(file),{headers:{'Content-Type':mime[path.extname(file)]||'application/octet-stream','Cache-Control':'no-store'}});}catch{return new Response('Not found',{status:404});}}}}]}));
 const db=await runtime.getD1Database('DB');
 for(const name of (await fs.readdir(path.join(root,'backend/migrations'))).filter(n=>n.endsWith('.sql')).sort())await db.exec((await fs.readFile(path.join(root,'backend/migrations',name),'utf8')).replace(/--[^\n]*/g,'').replace(/\s+/g,' '));
 if(!await db.prepare('SELECT id FROM tenants LIMIT 1').first()){

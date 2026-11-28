@@ -2,7 +2,7 @@ import {getIdentity,accountMutationGuard} from './accounts.js';
 import {createFlowStore} from './flow-store.js';
 import {createFlowProvider} from './flow-provider.js';
 import {PLATFORM_FLOW_SCOPE,flowConnectionScope} from './flow-scope.js';
-import {getPortalFeaturePolicy,getPortalFeatureMatrix,checkedPortalFlags,portalFeatureStatement,dispatchFeatureStatement} from './portal-features.js';
+import {getPortalFeaturePolicy,getPortalFeatureMatrix,checkedPortalFlags,portalFeatureStatement,dispatchFeatureStatement,disablePushSubscriptionsStatement} from './portal-features.js';
 
 const headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Cross-Origin-Resource-Policy':'same-origin'};
 const json=(value,status=200)=>Response.json(value,{status,headers});
@@ -143,7 +143,13 @@ export async function handlePlatformFlow(request,env,ctx,{identity=getIdentity,s
     // Both feature families and their audits share the same CAS transaction.
     const statements=[statement,db.prepare('INSERT INTO auth_atomic_guard(id,ok) VALUES(1,CASE WHEN changes()=1 THEN 1 ELSE 0 END) ON CONFLICT(id) DO UPDATE SET ok=excluded.ok')];
     if(!platformScope&&hasLanguage)statements.push(db.prepare('INSERT INTO tenant_ui_features(tenant_id,multilingual_enabled,updated_at) VALUES(?,?,?) ON CONFLICT(tenant_id) DO UPDATE SET multilingual_enabled=excluded.multilingual_enabled,updated_at=excluded.updated_at').bind(tenantId,body.multilingualEnabled?1:0,stamp));
-    if(portals)statements.push(portalFeatureStatement(db,tenantId,portals,stamp),dispatchFeatureStatement(db,tenantId,portals,stamp));
+    if(portals){
+      statements.push(portalFeatureStatement(db,tenantId,portals,stamp),dispatchFeatureStatement(db,tenantId,portals,stamp));
+      // Stop delivery immediately and discard the server-side capability.
+      // The browser keeps its PushSubscription; after re-enable, the client
+      // silently rebinds it at the then-current event watermark.
+      for(const portal of ['admin','store'])if(matrix[portal].notificationsEnabled&&!portals[portal].notificationsEnabled)statements.push(disablePushSubscriptionsStatement(db,tenantId,portal));
+    }
     if(body.portals)statements.push(audit(db,actor,'portal.features.update',tenantId));
     if(!languageOnly&&(!body.portals||body.enabled!==policy.enabled||changingModel||portals?.store.flowEnabled!==matrix?.store.flowEnabled))statements.push(audit(db,actor,body.enabled?'flow.feature.enable':'flow.feature.disable',tenantId));
     if(portals&&portals.admin.dispatchEnabled!==matrix.admin.dispatchEnabled)statements.push(audit(db,actor,portals.admin.dispatchEnabled?'dispatch.feature.enable':'dispatch.feature.disable',tenantId));

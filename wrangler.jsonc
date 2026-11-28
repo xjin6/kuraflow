@@ -30,6 +30,29 @@
       "id": "e8d6be95cdaf4221a88b803ece150354"
     }
   ],
+  "queues": {
+    "producers": [
+      {
+        "binding": "PUSH_QUEUE",
+        "queue": "kuraflow-web-push"
+      }
+    ],
+    "consumers": [
+      {
+        "queue": "kuraflow-web-push",
+        "max_batch_size": 1,
+        "max_batch_timeout": 1,
+        "max_retries": 3,
+        "retry_delay": 30,
+        "dead_letter_queue": "kuraflow-web-push-dlq"
+      }
+    ]
+  },
+  "triggers": {
+    "crons": [
+      "*/5 * * * *"
+    ]
+  },
   "vars": {
     "PUBLIC_ORIGIN": "https://kuraflow-kitchen.xjin-general.workers.dev",
     "LOCAL_TEST": "0"
