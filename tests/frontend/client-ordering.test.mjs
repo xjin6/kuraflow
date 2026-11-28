@@ -14,13 +14,20 @@ function fixture(t,description='',{mobile=false}={}){
  w.requestAnimationFrame=cb=>{frames.set(++id,cb);return id;};w.cancelAnimationFrame=key=>frames.delete(key);
  Object.defineProperty(w,'scrollY',{value:1500,writable:true});w.scrollTo=options=>{scrolls.push(options);w.scrollY=options.top;};
  const rect=(top,height,width=388)=>({top,bottom:top+height,left:16,right:16+width,width,height,x:16,y:top});
- w.HTMLElement.prototype.getBoundingClientRect=function(){if(this.matches('.topbar'))return rect(0,52);if(this.matches('.ordering-filterbar'))return rect(52,100);if(this.matches('.quick-order-table'))return rect(350-w.scrollY,800);if(this.matches('.ui-select-trigger'))return rect(200,28,52);return rect(0,0);};
+ w.HTMLElement.prototype.getBoundingClientRect=function(){
+  if(this.matches('.topbar'))return rect(0,52);if(this.matches('.ordering-filterbar'))return rect(52,100);if(this.matches('.quick-order-table'))return rect(350-w.scrollY,800);if(this.matches('.ui-select-trigger'))return rect(200,28,52);
+  if(this.matches('.ordering-products-scroll'))return rect(152,240,314);
+  if(this.matches('.ordering-category-nav'))return rect(152,160,74);
+  if(this.matches('.ordering-category-nav > .chip')){const nav=this.parentElement,index=[...nav.querySelectorAll('.chip')].indexOf(this);return rect(152+index*54-nav.scrollTop,54,74);}
+  if(this.matches('[data-ordering-category]')){const pane=this.closest('.ordering-products-scroll'),index=[...pane.querySelectorAll('[data-ordering-category]')].indexOf(this);return rect(152+40+index*260-pane.scrollTop,32,314);}
+  return rect(0,0);
+ };
  w.eval(bundle);
  const model=Object.assign(Object.create(w.Ordering.KitchenModel.prototype),{state:{products:[{id:'p1',name:'商品甲',category:'冷冻品',unit:'KG',spec:'15KG/箱',image:'/api/images/test',description,saleUnits:[{unit:'KG',perBase:1},{unit:'箱',perBase:1/15}]},{id:'p2',name:'商品乙',category:'常温品',unit:'袋',spec:'袋'}],stores:[{id:'s1',name:'门店'}],prices:{s1:{p1:100,p2:50}},quoteMeta:{},unitQuotes:{},inventory:{},storeAllocations:{},orders:[],cart:{},cartUnits:{},activeStoreId:'s1'}});
  const ui={role:'client',page:'products',category:'全部商品',query:''};
  const escape=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
  let business;const qtyCalls=[];
- const ctx={isCloud:true,model,ui,escape,money:String,icon:()=>'<svg></svg>',button:(label,action)=>`<button data-action="${action}">${label}</button>`,activeStore:()=>model.getStore('s1'),titleHeading:()=>'',clientStoreSelect:()=>'',clientStoreHeader:()=>'',cartPanel:()=>'',qtyControl:(productId,qty,max)=>{qtyCalls.push({productId,qty,max});return `<div class="qty-control"><button data-action="cart-minus" data-id="${productId}" ${qty===0?'disabled':''}>−</button><input type="number" data-cart-input="${productId}" value="${qty}"><button data-action="cart-plus" data-id="${productId}">+</button></div>`;},mobileCartBar:()=>'',emptyState:()=>'<p>空</p>',render:()=>{d.querySelector('main').innerHTML='<header class="topbar"></header>'+business.clientProductsPage();},modal:(title,body,footer)=>{d.getElementById('overlay-root').innerHTML=`<section class="modal" role="dialog"><h2>${title}</h2>${body}${footer}</section>`;}};
+ const ctx={isCloud:true,model,ui,escape,money:String,icon:()=>'<svg></svg>',button:(label,action)=>`<button data-action="${action}">${label}</button>`,activeStore:()=>model.getStore('s1'),titleHeading:()=>'',clientStoreSelect:()=>'',clientStoreHeader:()=>'',cartPanel:()=>'',qtyControl:(productId,qty,max)=>{qtyCalls.push({productId,qty,max});return `<div class="qty-control"><button data-action="cart-minus" data-id="${productId}" ${qty===0?'disabled':''}>−</button><input type="number" data-cart-input="${productId}" value="${qty}"><button data-action="cart-plus" data-id="${productId}">+</button></div>`;},mobileCartBar:()=>'',emptyState:()=>'<p>空</p>',render:()=>{d.querySelector('main').innerHTML='<header class="topbar"></header>'+business.clientProductsPage();const pane=d.querySelector('.ordering-products-scroll');if(mobile&&pane){const groups=pane.querySelectorAll('[data-ordering-category]').length;Object.defineProperties(pane,{clientHeight:{configurable:true,value:240},scrollHeight:{configurable:true,value:groups*260+160}});}business.syncOrderingCategorySpy();},modal:(title,body,footer)=>{d.getElementById('overlay-root').innerHTML=`<section class="modal" role="dialog"><h2>${title}</h2>${body}${footer}</section>`;}};
  business=w.Ordering.createBusinessUI(ctx);ctx.render();
  d.addEventListener('click',e=>{const el=e.target.closest('[data-action]');if(el)business.handleAction(el.dataset.action,el);});
  const flush=()=>{const pending=[...frames.values()];frames.clear();pending.forEach(cb=>cb());};
@@ -64,6 +71,47 @@ test('rapid phone category changes keep the latest selection and do not scroll a
  d.querySelector('[data-category="全部商品"]').click();ui.page='my-orders';
  d.querySelector('.ordering-products-scroll').scrollTop=215;flush();
  assert.equal(d.querySelector('.ordering-products-scroll').scrollTop,215);assert.deepEqual(scrolls,[]);
+});
+test('all-products phone scroll-spy follows visible categories without filtering or replacing products',t=>{
+ const {w,d,ui,model,flush}=fixture(t,'',{mobile:true}),pane=d.querySelector('.ordering-products-scroll'),nav=d.querySelector('.ordering-category-nav');
+ const rows=[...d.querySelectorAll('.quick-order-row')],cart=model.state.cart,url=w.location.href;
+ const active=()=>d.querySelector('.ordering-category-nav > .chip.active')?.dataset.category;
+ assert.equal(active(),'全部商品');assert.equal(d.querySelector('[data-category="全部商品"]').getAttribute('aria-pressed'),'true');
+
+ pane.scrollTop=52;pane.dispatchEvent(new w.Event('scroll'));assert.equal(active(),'全部商品');flush();
+ assert.equal(active(),'冷冻品');assert.equal(d.querySelector('[data-category="冷冻品"]').getAttribute('aria-current'),'location');
+ assert.equal(d.querySelector('[data-category="冷冻品"]').getAttribute('aria-pressed'),'false');assert.equal(d.querySelector('[data-category="全部商品"]').getAttribute('aria-pressed'),'true');
+ assert.equal(ui.category,'全部商品');assert.equal(pane.scrollTop,52);assert.deepEqual([...d.querySelectorAll('.quick-order-row')],rows);assert.equal(model.state.cart,cart);assert.equal(w.location.href,url);
+
+ pane.scrollTop=314;pane.dispatchEvent(new w.Event('scroll'));flush();
+ assert.equal(active(),'常温品');assert.equal(ui.category,'全部商品');assert.ok(nav.scrollTop>0);assert.equal(pane.scrollTop,314);
+ pane.scrollTop=0;pane.dispatchEvent(new w.Event('scroll'));flush();
+ assert.equal(active(),'全部商品');assert.equal(d.querySelector('[aria-current="location"]'),null);
+});
+test('phone scroll-spy coalesces rapid scrolling and forces the final short category at the bottom',t=>{
+ const {w,d,ui,flush}=fixture(t,'',{mobile:true}),pane=d.querySelector('.ordering-products-scroll');
+ const active=()=>d.querySelector('.ordering-category-nav > .chip.active')?.dataset.category;
+ pane.scrollTop=52;pane.dispatchEvent(new w.Event('scroll'));
+ pane.scrollTop=314;pane.dispatchEvent(new w.Event('scroll'));
+ assert.equal(active(),'全部商品');flush();assert.equal(active(),'常温品');
+ pane.scrollTop=pane.scrollHeight-pane.clientHeight;pane.dispatchEvent(new w.Event('scroll'));flush();
+ assert.equal(active(),'常温品');assert.equal(ui.category,'全部商品');
+});
+test('scroll-spy visual state cannot replace explicit category filtering or survive an old pane',t=>{
+ const {w,d,ui,ctx,flush}=fixture(t,'',{mobile:true});let pane=d.querySelector('.ordering-products-scroll');
+ pane.scrollTop=314;pane.dispatchEvent(new w.Event('scroll'));flush();assert.equal(d.querySelector('.chip.active').dataset.category,'常温品');
+ d.querySelector('[data-category="冷冻品"]').click();flush();pane=d.querySelector('.ordering-products-scroll');
+ assert.equal(ui.category,'冷冻品');assert.equal(d.querySelector('.chip.active').dataset.category,'冷冻品');assert.equal(d.querySelector('[data-category="冷冻品"]').getAttribute('aria-pressed'),'true');assert.equal(d.querySelector('[aria-current="location"]'),null);assert.deepEqual([...d.querySelectorAll('.quick-name')].map(node=>node.textContent),['商品甲']);assert.equal(pane.scrollTop,0);
+
+ d.querySelector('[data-category="全部商品"]').click();flush();const old=d.querySelector('.ordering-products-scroll');
+ old.scrollTop=314;old.dispatchEvent(new w.Event('scroll'));ctx.render();const current=d.querySelector('.ordering-products-scroll');flush();
+ assert.notEqual(current,old);assert.equal(ui.category,'全部商品');assert.equal(d.querySelector('.chip.active').dataset.category,'全部商品');
+ current.scrollTop=314;current.dispatchEvent(new w.Event('scroll'));flush();assert.equal(d.querySelector('.chip.active').dataset.category,'常温品');
+});
+test('search results pause category scroll-spy and keep the logical selection',t=>{
+ const {w,d,ui,ctx,flush}=fixture(t,'',{mobile:true});ui.query='商品';ctx.render();const pane=d.querySelector('.ordering-products-scroll'),rows=[...d.querySelectorAll('.quick-order-row')];
+ pane.scrollTop=314;pane.dispatchEvent(new w.Event('scroll'));flush();
+ assert.equal(ui.category,'全部商品');assert.equal(d.querySelector('.ordering-category-nav > .chip.active').dataset.category,'全部商品');assert.equal(d.querySelector('[aria-current="location"]'),null);assert.deepEqual([...d.querySelectorAll('.quick-order-row')],rows);
 });
 test('store search spans categories and clearing it restores the selected category without changing the cart',t=>{
  const {d,ui,ctx,model}=fixture(t);ui.category='常温品';ui.query='商品甲';model.state.cart={p2:3};

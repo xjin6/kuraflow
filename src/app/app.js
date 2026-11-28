@@ -273,6 +273,7 @@ function render() {
   syncCartSubmission();storeCartUI.sync();
   for(const saved of orderingScroll){const node=app.querySelector(saved.selector);if(node)node.scrollTop=saved.top;}
   const cartBody=app.querySelector('.cart-panel .cart-body');if(cartBody)cartBody.scrollTop=cartScroll;
+  businessUI.syncOrderingCategorySpy();
   uiMotion.afterRender([ui.role, ui.page, ui.page === 'catalogue' ? ui.productTab + ':' + ui.catalogueTrash : ui.page === 'stores' ? ui.storeTab : ui.orderId || ''].join(':'), ui.page === 'orders' ? ui.status : '', motionBefore);
   flowUI.sync();
   schedulePageContext();

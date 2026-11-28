@@ -6,7 +6,7 @@
 
 多语言功能已发布，说明见 [multilingual-preview.md](multilingual-preview.md)。
 
-当前发布版本：`cb8b03ac-8d12-482c-ba61-5495ca72f3e8`，2026-11-28 18:24:22（北京时间）发布。
+当前发布版本：`f95d10bc-7990-4d23-8a21-3f7fea049be7`，2026-11-28 20:50:05（北京时间）发布。
 
 正式网址：<https://kuraflow-kitchen.xjin-general.workers.dev>
 
@@ -23,6 +23,15 @@
 - `PUBLIC_ORIGIN` 固定为正式 HTTPS 网址，`LOCAL_TEST=0`。
 - 未开通付费套餐、R2、短信或邮件服务。免费额度有上限，不代表无限用量。
 - TokenX 的项目、账号资源和凭据未被修改。
+
+## 2026-11-28 门店「全部商品」分类滚动联动发布
+
+- 用户明确授权上线。门店端手机「我要订货」处于「全部商品」且没有搜索词时，右侧全量商品自然滚动会同步更新左侧当前可视分类；分类标题越过右侧顶部观察线后切换高亮，回到顶部恢复「全部商品」，到达底部确保最后一类高亮。当前分类超出左栏时只调整左栏自身滚动位置，不带动右侧商品或页面。
+- 自动跟随仅更新视觉 `.active` 与 `aria-current="location"`；实际 `ui.category`、URL、商品 DOM、购物车、数量输入焦点和商品总数保持不变，`aria-pressed` 继续表达真实过滤条件。主动点击具体分类仍真正过滤并从顶部开始；搜索期间暂停跟随。快速滚动按最后一帧生效，旧 DOM／旧回调不能覆盖新页面，普通重绘在恢复右侧 `scrollTop` 后立即重新计算高亮。
+- 新增的分类标题原始值锚点不依赖翻译文本。16 项分类点货专项及完整前端 465 项回归通过，ESLint、四语词典各 2490 键和正式构建通过。Worker bundle 与上一版本字节完全一致，D1、KV、Queue／DLQ、Cron、三项 Secret 及远端迁移状态保持。
+- 公开资源总数仍为 352；相对上一正式冻结包仅 `index.html`、入口 chunk 和主业务 chunk 三项内容变化。发布后 49 项核心资源及本轮 7 项入口／Scroll-spy／Manifest／Service Worker 资源与冻结包 SHA-256 一致，新业务 chunk 包含 `categorySpyBound` 与 `data-ordering-category`；三端入口、健康及权限端点正常，生产业务写入为 0。
+- 发布前后完整 D1 SQL 均已导出并在本地 SQLite 通过完整性和外键检查；租户 core／revision 及商品、订单、组织、账号、功能等稳定表数量没有变化，已有 1 条正常 Push 订阅保持。Time Travel bookmark 接口返回 Cloudflare 内部错误 `7500`，以完整 SQL 备份作为恢复依据。
+- 最终版本 `f95d10bc-7990-4d23-8a21-3f7fea049be7` 已承载 100% 流量；上一版本与代码回滚点为 `cb8b03ac-8d12-482c-ba61-5495ca72f3e8`。冻结源码、构建、发布前后 SQL、部署与验证回执位于 `private-deploy/releases/2026-11-28T12-46-35-204Z/`。
 
 ## 2026-11-28 Web Push 系统通知发布
 
