@@ -2,6 +2,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 export const projectRoot=path.resolve(fileURLToPath(new URL('../../',import.meta.url)));
 export const browserSources={
+  "mobile-sidebar.js": "src/ui/mobile-sidebar.js",
   "business-client.js": "src/shared/business-client.js",
   "decimal-money.js": "src/shared/decimal-money.js",
   "document-recipient.js": "src/shared/document-recipient.js",

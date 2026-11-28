@@ -38,7 +38,14 @@ export function createStoreCartUI(ctx){
     const panel=app.querySelector('.cart-panel');if(!panel)return;
     if(small()){previousFocus=document.activeElement;ui.mobileCartOpen=true;sync();}
     else panel.scrollIntoView({behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth',block:'start'});
-    const request=++focusGeneration;cancelAnimationFrame(focusFrame);focusFrame=requestAnimationFrame(()=>{focusFrame=0;if(request!==focusGeneration||!panel.isConnected||!eligible()||small()&&!ui.mobileCartOpen)return;if(focusDate){const trigger=panel.querySelector('.ui-date-trigger');if(trigger){trigger.focus({preventScroll:true});trigger.click();}else panel.querySelector('#delivery-date')?.focus({preventScroll:true});}else if(small()&&!panel.contains(document.activeElement))panel.querySelector('.cart-sheet-close')?.focus({preventScroll:true});});
+    const request=++focusGeneration;cancelAnimationFrame(focusFrame);focusFrame=requestAnimationFrame(()=>{
+      focusFrame=0;
+      const focus=()=>{if(request!==focusGeneration||!panel.isConnected||!eligible()||small()&&!ui.mobileCartOpen)return;if(focusDate){const trigger=panel.querySelector('.ui-date-trigger');if(trigger){trigger.focus({preventScroll:true});trigger.click();}else panel.querySelector('#delivery-date')?.focus({preventScroll:true});}else if(small()&&!panel.contains(document.activeElement))panel.querySelector('.cart-sheet-close')?.focus({preventScroll:true});};
+      // Fixed pickers use viewport coordinates. Open them after the sheet has
+      // settled back to transform:none; canceled/obsolete requests stay inert.
+      const moving=focusDate&&small()?(panel.getAnimations?.()||[]).filter(animation=>animation.playState!=='finished'):[];
+      if(moving.length)Promise.allSettled(moving.map(animation=>animation.finished)).then(focus);else focus();
+    });
   }
   function close(){focusGeneration++;cancelAnimationFrame(focusFrame);focusFrame=0;ui.mobileCartOpen=false;sync();if(previousFocus?.isConnected)previousFocus.focus({preventScroll:true});previousFocus=null;}
   function refresh(){
